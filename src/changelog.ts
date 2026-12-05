@@ -11,6 +11,18 @@ import type { WhatsNewEntry, WhatsNewPayload, WhatsNewViewEntry } from './types'
  */
 export const WHATS_NEW_RELEASES: readonly WhatsNewEntry[] = [
   {
+    id: '2026-12-05-mobile-history-places-layout',
+    date: '2026-12-05',
+    kind: 'fix',
+    title: '📱 Fixed Cut-Off Names on Mobile History & Places',
+    summary:
+      'Fixed mobile layout clipping on History rows where host avatars and names overflowed off the left edge and wrapped Edit buttons, and made multi-badge Places rows wrap cleanly so restaurant names stay readable on phones.',
+    creditSlug: 'tyler',
+    creditName: 'Tyler',
+    creditRole: 'bug_report',
+    issueNumber: 29,
+  },
+  {
     id: '2026-11-24-comment-replies',
     date: '2026-11-24',
     kind: 'feature',

@@ -92,6 +92,7 @@ describe('Man Night PWA Worker & Seed', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -1876,9 +1877,10 @@ describe('Man Night PWA Worker & Seed', () => {
   it('tracks What’s New releases, crew idea/bug credits, per-user seen state, and UI wiring (issue #11)', async () => {
     // 1. Changelog integrity
     const seenIds = new Set<string>();
-    expect(WHATS_NEW_RELEASES.length).toBeGreaterThanOrEqual(23);
-    expect(WHATS_NEW_RELEASES[0].id).toBe('2026-11-24-comment-replies');
-    expect(WHATS_NEW_RELEASES[0].issueNumber).toBe(28);
+    expect(WHATS_NEW_RELEASES.length).toBeGreaterThanOrEqual(24);
+    expect(WHATS_NEW_RELEASES[0].id).toBe('2026-12-05-mobile-history-places-layout');
+    expect(WHATS_NEW_RELEASES[0].issueNumber).toBe(29);
+    expect(WHATS_NEW_RELEASES.some((e) => e.id === '2026-11-24-comment-replies' && e.issueNumber === 28)).toBe(true);
     expect(WHATS_NEW_RELEASES.some((e) => e.id === '2026-11-24-proxy-crew-rsvp' && e.issueNumber === 27)).toBe(true);
     expect(WHATS_NEW_RELEASES.some((e) => e.id === '2026-11-24-rsvp-reminders' && e.issueNumber === 26)).toBe(true);
     expect(WHATS_NEW_RELEASES.some((e) => e.id === '2026-11-24-night-vote-results' && e.issueNumber === 25)).toBe(true);
@@ -3163,6 +3165,8 @@ describe('Man Night PWA Worker & Seed', () => {
   });
 
   it('supports Issue #21: adjusting dinner start time on current or future nights with push, cron reminder, and UI wiring', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-11-16T18:00:00Z'));
     const pushSpy = vi.spyOn(pushModule, 'sendWebPushToSubscribers').mockResolvedValue({ sent: 1, failed: 0, removed: 0 });
 
     const boot = (await (await worker.fetch(makeReq('/api/bootstrap'), env)).json()) as {
@@ -4531,7 +4535,7 @@ describe('Man Night PWA Worker & Seed', () => {
     const swJs = readFileSync(resolve(rootDir, 'public/sw.js'), 'utf8');
     expect(appJs).toContain("params.get('rsvp')");
     expect(appJs).toContain('replaceState');
-    expect(swJs).toContain('man-night-shell-v30');
+    expect(swJs).toMatch(/man-night-shell-v\d+/);
     expect(swJs).toContain("event.action === 'rsvp-in'");
     expect(swJs).toContain("event.action === 'rsvp-out'");
     expect(WHATS_NEW_RELEASES.some((e) => e.issueNumber === 26)).toBe(true);
@@ -4754,5 +4758,53 @@ describe('Man Night PWA Worker & Seed', () => {
     expect(stylesCss).toContain('.comment-replies');
     expect(stylesCss).toContain('.comment-reply-banner');
     expect(WHATS_NEW_RELEASES.some((e) => e.issueNumber === 28)).toBe(true);
+  });
+
+  it('prevents mobile name clipping on History and Places rows (issue #29)', () => {
+    const appJs = readFileSync(resolve(rootDir, 'public/app.js'), 'utf8');
+    const stylesCss = readFileSync(resolve(rootDir, 'public/styles.css'), 'utf8');
+    const swJs = readFileSync(resolve(rootDir, 'public/sw.js'), 'utf8');
+
+    const historyStart = appJs.indexOf('function renderHistoryView()');
+    const historyEnd = appJs.indexOf('function isNewDiscovery(');
+    const historyFn = appJs.slice(historyStart, historyEnd);
+    expect(historyFn).toContain('card history-card');
+    expect(historyFn).toContain('class="h-date tabular"');
+    expect(historyFn).toContain('class="h-place"');
+    expect(historyFn).toContain('class="h-meta"');
+    expect(historyFn).toContain('class="h-host"');
+    expect(historyFn).toContain('class="h-host-name"');
+    expect(historyFn).toContain('class="h-actions"');
+    expect(historyFn).toContain('h-action-btn');
+    expect(historyFn).not.toContain('justify-content:flex-end;');
+
+    const placesStart = appJs.indexOf('function renderPlacesView()');
+    const placesEnd = appJs.indexOf('async function loadBeers()');
+    const placesFn = appJs.slice(placesStart, placesEnd);
+    expect(placesFn).toContain('class="place-card-info"');
+    expect(placesFn).toContain('class="place-card-badges"');
+
+    expect(stylesCss).toContain('.place-card-info');
+    expect(stylesCss).toContain('flex: 1 1 180px;');
+    expect(stylesCss).toContain('.place-card-badges');
+    expect(stylesCss).toContain('flex-wrap: wrap;');
+    expect(stylesCss).toContain('.history-row .h-meta');
+    expect(stylesCss).toContain('grid-column: 1 / -1;');
+    expect(stylesCss).toContain('justify-content: space-between;');
+    expect(stylesCss).toContain('.history-row .h-action-btn');
+    expect(stylesCss).toContain('white-space: nowrap;');
+
+    const votePanelIdx = stylesCss.indexOf('.history-vote-panel {');
+    const mobileVoteOverrideIdx = stylesCss.indexOf('padding: 0 0 12px;', votePanelIdx);
+    expect(votePanelIdx).toBeGreaterThan(-1);
+    expect(mobileVoteOverrideIdx).toBeGreaterThan(votePanelIdx);
+
+    const entry29 = WHATS_NEW_RELEASES.find((e) => e.issueNumber === 29);
+    expect(entry29).toMatchObject({
+      id: '2026-12-05-mobile-history-places-layout',
+      creditSlug: 'tyler',
+      creditRole: 'bug_report',
+    });
+    expect(swJs).toContain("const CACHE_NAME = 'man-night-shell-v31';");
   });
 });

@@ -1901,38 +1901,42 @@ function renderHistoryView() {
 
   let listHtml = '';
   for (const [month, items] of grouped.entries()) {
-    listHtml += `<div class="month-heading">${esc(month)}</div><div class="card" style="padding:0 16px;">`;
+    listHtml += `<div class="month-heading">${esc(month)}</div><div class="card history-card">`;
     for (const d of items) {
       const ratingPill = d.rating_count > 0 && d.dinner_avg_rating != null
-        ? `<button class="badge badge-star tabular" style="border:0;cursor:pointer;margin-left:6px;" data-action="open-review-modal" data-dinner-id="${d.id}">★ ${Number(d.dinner_avg_rating).toFixed(1)} (${d.rating_count})</button>`
+        ? `<button class="badge badge-star tabular" style="border:0;cursor:pointer;" data-action="open-review-modal" data-dinner-id="${d.id}">★ ${Number(d.dinner_avg_rating).toFixed(1)} (${d.rating_count})</button>`
         : '';
       const photoPill = d.photo_count > 0
-        ? `<button class="badge badge-photo tabular" style="border:0;cursor:pointer;margin-left:6px;" data-action="open-review-modal" data-dinner-id="${d.id}">📷 ${d.photo_count}</button>`
+        ? `<button class="badge badge-photo tabular" style="border:0;cursor:pointer;" data-action="open-review-modal" data-dinner-id="${d.id}">📷 ${d.photo_count}</button>`
         : '';
       const pricePill = d.dinner_avg_price != null
-        ? `<button class="badge badge-price tabular" style="border:0;cursor:pointer;margin-left:6px;" data-action="open-review-modal" data-dinner-id="${d.id}" title="Average meal price">💵 ${fmtPrice(d.dinner_avg_price)}</button>`
+        ? `<button class="badge badge-price tabular" style="border:0;cursor:pointer;" data-action="open-review-modal" data-dinner-id="${d.id}" title="Average meal price">💵 ${fmtPrice(d.dinner_avg_price)}</button>`
         : '';
       const nightVotes = Array.isArray(d.night_votes) ? d.night_votes : [];
       const isVoteOpen = Boolean(state.expandedHistoryVoteIds[d.id]);
       const votePill = nightVotes.length > 0
-        ? `<button class="badge badge-vote tabular" style="border:0;cursor:pointer;margin-left:6px;" data-action="toggle-history-votes" data-dinner-id="${d.id}" aria-expanded="${isVoteOpen ? 'true' : 'false'}" title="Show night vote breakdown">🗳 ${esc(summarizeNightVotes(nightVotes, d.day_of_week).shortLabel)} ${isVoteOpen ? '▴' : '▾'}</button>`
+        ? `<button class="badge badge-vote tabular" style="border:0;cursor:pointer;" data-action="toggle-history-votes" data-dinner-id="${d.id}" aria-expanded="${isVoteOpen ? 'true' : 'false'}" title="Show night vote breakdown">🗳 ${esc(summarizeNightVotes(nightVotes, d.day_of_week).shortLabel)} ${isVoteOpen ? '▴' : '▾'}</button>`
         : '';
       const placeCell = d.restaurant_id
         ? `<button class="link-btn" style="color:var(--ink);font-size:14px;text-align:left;" data-action="focus-place" data-place-id="${d.restaurant_id}">${esc(d.restaurant_name)}</button>
-           ${d.restaurant_visits ? `<span style="font-size:12px;color:var(--muted);margin-left:6px;">(${d.restaurant_visits}×)</span>` : ''}
+           ${d.restaurant_visits ? `<span style="font-size:12px;color:var(--muted);">(${d.restaurant_visits}×)</span>` : ''}
            ${ratingPill}${photoPill}${pricePill}${votePill}`
         : `<button class="link-btn" data-action="open-backfill" data-dinner-id="${d.id}" data-date="${esc(d.dinner_date)}">+ Add the place</button>
            ${ratingPill}${photoPill}${pricePill}${votePill}`;
       listHtml += `
         <div class="history-row${isVoteOpen ? ' has-vote-panel-open' : ''}">
-          <div class="tabular" style="font-size:13px;color:var(--muted);">${fmtDate(d.dinner_date)}</div>
-          <div class="h-day" style="font-size:13px;color:var(--muted);">${esc(d.day_of_week.slice(0, 3))}</div>
-          <div>${placeCell}</div>
-          <div style="display:flex;align-items:center;gap:8px;justify-content:flex-end;">
-            ${avatarHtml(d.host_slug, d.host_label, 'sm')}
-            <span style="font-size:13px;font-weight:600;">${esc(d.host_label)}</span>
-            <button class="btn btn-outline btn-sm" style="min-height:26px;padding:2px 8px;font-size:11px;" data-action="open-photo-upload" data-dinner-id="${d.id}" title="Add meal photo" aria-label="Add meal photo">📷</button>
-            <button class="btn btn-outline btn-sm" style="min-height:26px;padding:2px 8px;font-size:11px;" data-action="open-review-modal" data-dinner-id="${d.id}">${d.my_score != null ? `★ ${d.my_score} · Edit` : 'Rate'}</button>
+          <div class="h-date tabular">${fmtDate(d.dinner_date)}</div>
+          <div class="h-day">${esc(d.day_of_week.slice(0, 3))}</div>
+          <div class="h-place">${placeCell}</div>
+          <div class="h-meta">
+            <div class="h-host">
+              ${avatarHtml(d.host_slug, d.host_label, 'sm')}
+              <span class="h-host-name">${esc(d.host_label)}</span>
+            </div>
+            <div class="h-actions">
+              <button class="btn btn-outline btn-sm h-action-btn" data-action="open-photo-upload" data-dinner-id="${d.id}" title="Add meal photo" aria-label="Add meal photo">📷</button>
+              <button class="btn btn-outline btn-sm h-action-btn" data-action="open-review-modal" data-dinner-id="${d.id}">${d.my_score != null ? `★ ${d.my_score} · Edit` : 'Rate'}</button>
+            </div>
           </div>
         </div>
         ${
@@ -2464,11 +2468,11 @@ function renderPlacesView() {
       ].filter(Boolean);
       return `
       <button class="${rowClasses}" data-action="select-place" data-place-id="${p.id}">
-        <div style="min-width:0;">
+        <div class="place-card-info">
           <div class="place-name">${esc(p.name)}${!p.is_closed && p.visit_count >= 10 ? ' 🏆' : !p.is_closed && p.visit_count >= 5 ? ' 🔥' : ''}</div>
           <div class="place-addr">${subParts.join(' · ')}</div>
         </div>
-        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+        <div class="place-card-badges">
           ${statusBadge}
           ${(p.photo_count || 0) > 0 ? `<span class="badge badge-photo tabular">📷 ${p.photo_count}</span>` : ''}
           ${p.avg_meal_price != null ? `<span class="badge badge-price tabular" title="Average meal price">💵 ${fmtPrice(p.avg_meal_price)}</span>` : ''}
@@ -3399,7 +3403,7 @@ function renderPickerOptions(mode, dinnerId, q) {
           const sub = [p.cuisine ? esc(p.cuisine) : '', esc(p.address || p.city)].filter(Boolean).join(' · ');
           return `
       <button class="place-card-row ${p.is_closed ? 'is-closed' : ''}" data-action="confirm-place-choice" data-mode="${mode}" data-dinner-id="${dinnerId || ''}" data-place-id="${p.id}">
-        <div style="min-width:0;">
+        <div class="place-card-info">
           <div class="place-name">${esc(p.name)}</div>
           <div class="place-addr">${sub}</div>
         </div>
@@ -3474,7 +3478,7 @@ function renderPollBuilderBody() {
           const sub = [p.cuisine ? esc(p.cuisine) : '', esc(p.address || p.city)].filter(Boolean).join(' · ');
           return `
         <button type="button" class="place-card-row ${isSel ? 'selected' : ''}" data-action="toggle-poll-place" data-place-id="${p.id}">
-          <div style="min-width:0;">
+          <div class="place-card-info">
             <div class="place-name">${esc(p.name)}</div>
             <div class="place-addr">${sub}</div>
           </div>

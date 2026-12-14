@@ -641,6 +641,44 @@ async function enableWebPush() {
   await refreshBootstrap();
 }
 
+function syncUserHeader(user) {
+  const pill = document.getElementById('user-pill');
+  const avatarEl = document.getElementById('user-avatar');
+  const nameEl = document.getElementById('user-name');
+  const menuName = document.getElementById('user-menu-name');
+  const menuEmail = document.getElementById('user-menu-email');
+
+  if (pill) {
+    pill.classList.remove('user-pill-loading');
+    pill.setAttribute('aria-busy', 'false');
+  }
+
+  if (!user) {
+    if (pill) pill.setAttribute('aria-label', 'Account & Settings');
+    if (avatarEl) {
+      avatarEl.className = 'av avn';
+      avatarEl.textContent = '?';
+    }
+    if (nameEl) nameEl.textContent = 'Account';
+    if (menuName) menuName.textContent = 'Not signed in';
+    if (menuEmail) menuEmail.textContent = 'Could not verify account';
+    return;
+  }
+
+  const avatarClass = /^av[a-z]+$/.test(String(user.avatar_class || '')) ? user.avatar_class : 'avn';
+  const initials = String(user.initials || (user.name || '?').slice(0, 1)).toUpperCase();
+  const displayName = user.name || 'Account';
+
+  if (pill) pill.setAttribute('aria-label', `${displayName} — Account & Settings`);
+  if (avatarEl) {
+    avatarEl.className = `av ${avatarClass}`;
+    avatarEl.textContent = initials;
+  }
+  if (nameEl) nameEl.textContent = displayName;
+  if (menuName) menuName.textContent = displayName;
+  if (menuEmail) menuEmail.textContent = user.email || '';
+}
+
 async function refreshBootstrap() {
   state.bootstrap = await api('/api/bootstrap');
   state.lastBootstrapAt = Date.now();
@@ -649,13 +687,7 @@ async function refreshBootstrap() {
   const myLast = (state.bootstrap.lastDinnerRatings || []).find((r) => r.user_slug === user.slug);
   state.ratingScore = myLast ? Number(myLast.score) : 5;
   document.getElementById('hdr-count').textContent = stats?.total_dinners ?? 614;
-  document.getElementById('user-avatar').className = `av ${user.avatar_class}`;
-  document.getElementById('user-avatar').textContent = user.initials;
-  document.getElementById('user-name').textContent = user.name;
-  const menuName = document.getElementById('user-menu-name');
-  const menuEmail = document.getElementById('user-menu-email');
-  if (menuName) menuName.textContent = user.name;
-  if (menuEmail) menuEmail.textContent = user.email;
+  syncUserHeader(user);
   syncWhatsNewHeaderBadge();
   render();
 }
@@ -5980,6 +6012,7 @@ async function boot() {
       openWhatsNewModal({ auto: true });
     }
   } catch (err) {
+    syncUserHeader(null);
     document.getElementById('main-content').innerHTML = `
       <div class="card">
         <h2>Could not load Man Night</h2>

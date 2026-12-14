@@ -88,6 +88,21 @@ a:hover {
 .avh { background: #8c7a3e; }
 .avd { background: #52525b; }
 .avn { background: #71717a; }
+.av-loading {
+  background: var(--line);
+  color: transparent;
+  animation: av-pulse 1.2s ease-in-out infinite;
+}
+@keyframes av-pulse {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 0.9; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .av-loading {
+    animation: none;
+    opacity: 0.65;
+  }
+}
 
 /* App Shell */
 .app-shell {
@@ -256,6 +271,10 @@ html:not([data-season]) .topbar::before {
 
 .user-pill:hover {
   background: var(--surf);
+}
+
+.user-pill-loading .user-name-label {
+  color: var(--muted);
 }
 
 .user-caret {

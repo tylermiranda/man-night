@@ -1877,9 +1877,10 @@ describe('Man Night PWA Worker & Seed', () => {
   it('tracks What’s New releases, crew idea/bug credits, per-user seen state, and UI wiring (issue #11)', async () => {
     // 1. Changelog integrity
     const seenIds = new Set<string>();
-    expect(WHATS_NEW_RELEASES.length).toBeGreaterThanOrEqual(24);
-    expect(WHATS_NEW_RELEASES[0].id).toBe('2026-12-05-mobile-history-places-layout');
-    expect(WHATS_NEW_RELEASES[0].issueNumber).toBe(29);
+    expect(WHATS_NEW_RELEASES.length).toBeGreaterThanOrEqual(25);
+    expect(WHATS_NEW_RELEASES[0].id).toBe('2026-12-14-user-avatar-loading-placeholder');
+    expect(WHATS_NEW_RELEASES[0].issueNumber).toBe(30);
+    expect(WHATS_NEW_RELEASES.some((e) => e.id === '2026-12-05-mobile-history-places-layout' && e.issueNumber === 29)).toBe(true);
     expect(WHATS_NEW_RELEASES.some((e) => e.id === '2026-11-24-comment-replies' && e.issueNumber === 28)).toBe(true);
     expect(WHATS_NEW_RELEASES.some((e) => e.id === '2026-11-24-proxy-crew-rsvp' && e.issueNumber === 27)).toBe(true);
     expect(WHATS_NEW_RELEASES.some((e) => e.id === '2026-11-24-rsvp-reminders' && e.issueNumber === 26)).toBe(true);
@@ -4805,6 +4806,57 @@ describe('Man Night PWA Worker & Seed', () => {
       creditSlug: 'tyler',
       creditRole: 'bug_report',
     });
-    expect(swJs).toContain("const CACHE_NAME = 'man-night-shell-v31';");
+    expect(swJs).toMatch(/const CACHE_NAME = 'man-night-shell-v\d+';/);
+  });
+
+  it('uses a neutral loading avatar in the initial shell instead of hardcoded Tyler and hydrates signed-in user (issue #30)', async () => {
+    const indexHtml = readFileSync(resolve(rootDir, 'public/index.html'), 'utf8');
+    const stylesCss = readFileSync(resolve(rootDir, 'public/styles.css'), 'utf8');
+    const appJs = readFileSync(resolve(rootDir, 'public/app.js'), 'utf8');
+    const swJs = readFileSync(resolve(rootDir, 'public/sw.js'), 'utf8');
+
+    // Static shell must render neutral loading state without hardcoded Tyler identity
+    expect(indexHtml).toContain('user-pill-loading');
+    expect(indexHtml).toContain('av-loading');
+    expect(indexHtml).toContain('aria-busy="true"');
+    expect(indexHtml).not.toContain('class="av avt"');
+    expect(indexHtml).not.toContain('>T<');
+    expect(indexHtml).not.toContain('>Tyler<');
+
+    // Neutral loading pulse styles & reduced-motion guard
+    expect(stylesCss).toContain('.av-loading');
+    expect(stylesCss).toContain('@keyframes av-pulse');
+    expect(stylesCss).toContain('.user-pill-loading .user-name-label');
+
+    // Client hydration helper clears loading state on bootstrap and error fallback
+    expect(appJs).toContain('function syncUserHeader(user)');
+    expect(appJs).toContain('syncUserHeader(user);');
+    expect(appJs).toContain('syncUserHeader(null);');
+
+    // Bootstrap for Jacob returns Jacob's skittle & initials
+    const jacobBootRes = await worker.fetch(
+      makeReq('/api/bootstrap', 'GET', undefined, {
+        'Cf-Access-Authenticated-User-Email': 'werth6of7@gmail.com',
+      }),
+      env,
+    );
+    expect(jacobBootRes.status).toBe(200);
+    const jacobBoot = (await jacobBootRes.json()) as {
+      user: { slug: string; name: string; avatar_class: string; initials: string };
+    };
+    expect(jacobBoot.user).toMatchObject({
+      slug: 'jacob',
+      name: 'Jacob',
+      avatar_class: 'avj',
+      initials: 'J',
+    });
+
+    const entry30 = WHATS_NEW_RELEASES.find((e) => e.issueNumber === 30);
+    expect(entry30).toMatchObject({
+      id: '2026-12-14-user-avatar-loading-placeholder',
+      creditSlug: 'jacob',
+      creditRole: 'bug_report',
+    });
+    expect(swJs).toContain("const CACHE_NAME = 'man-night-shell-v32';");
   });
 });

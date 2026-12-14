@@ -11,6 +11,18 @@ import type { WhatsNewEntry, WhatsNewPayload, WhatsNewViewEntry } from './types'
  */
 export const WHATS_NEW_RELEASES: readonly WhatsNewEntry[] = [
   {
+    id: '2026-12-14-user-avatar-loading-placeholder',
+    date: '2026-12-14',
+    kind: 'fix',
+    title: '👤 Fixed Wrong Initial Flash on Top-Right Profile Badge',
+    summary:
+      'Removed the hardcoded Tyler placeholder from the initial page shell so the top-right profile badge shows a neutral loading dot until your account loads instead of flashing “T” before switching to your own initial.',
+    creditSlug: 'jacob',
+    creditName: 'Jacob',
+    creditRole: 'bug_report',
+    issueNumber: 30,
+  },
+  {
     id: '2026-12-05-mobile-history-places-layout',
     date: '2026-12-05',
     kind: 'fix',

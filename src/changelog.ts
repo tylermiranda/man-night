@@ -11,6 +11,18 @@ import type { WhatsNewEntry, WhatsNewPayload, WhatsNewViewEntry } from './types'
  */
 export const WHATS_NEW_RELEASES: readonly WhatsNewEntry[] = [
   {
+    id: '2026-12-15-change-night',
+    date: '2026-12-15',
+    kind: 'feature',
+    title: '📅 Switch or Adjust Dinner Night Anytime',
+    summary:
+      'Any crew member can now switch or lock the night (Tuesday, Wednesday, or another day that week) on this week’s or any upcoming Man Night—even before Tuesday noon when the crew agrees early. Updating the night locks the poll, updates reminders and Google Calendar in place, and notifies the crew.',
+    creditSlug: 'tyler',
+    creditName: 'Tyler',
+    creditRole: 'bug_report',
+    issueNumber: 31,
+  },
+  {
     id: '2026-12-14-user-avatar-loading-placeholder',
     date: '2026-12-14',
     kind: 'fix',

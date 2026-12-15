@@ -164,23 +164,28 @@ function getCentralDateFromEventStart(
   return `${map.year}-${map.month}-${map.day}`;
 }
 
-function getWeekSearchBounds(dinner: Pick<DinnerRow, 'dinner_date' | 'day_of_week'>): {
-  altDate: string | null;
+function getWeekSearchBounds(dinner: Pick<DinnerRow, 'dinner_date'>): {
+  monday: string;
+  tuesday: string;
+  wednesday: string;
+  sunday: string;
   timeMin: string;
   timeMax: string;
 } {
-  let altDate: string | null = null;
-  if (dinner.day_of_week === 'Wednesday') {
-    altDate = addDaysIso(dinner.dinner_date, -1);
-  } else if (dinner.day_of_week === 'Tuesday') {
-    altDate = addDaysIso(dinner.dinner_date, 1);
-  }
-  const startDate = altDate && altDate < dinner.dinner_date ? altDate : dinner.dinner_date;
-  const endDate = altDate && altDate > dinner.dinner_date ? altDate : dinner.dinner_date;
+  const [y, m, d] = dinner.dinner_date.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  const isoDow = dt.getUTCDay() || 7;
+  const monday = addDaysIso(dinner.dinner_date, 1 - isoDow);
+  const tuesday = addDaysIso(monday, 1);
+  const wednesday = addDaysIso(monday, 2);
+  const sunday = addDaysIso(monday, 6);
   return {
-    altDate,
-    timeMin: encodeURIComponent(`${addDaysIso(startDate, -1)}T18:00:00Z`),
-    timeMax: encodeURIComponent(`${addDaysIso(endDate, 1)}T12:00:00Z`),
+    monday,
+    tuesday,
+    wednesday,
+    sunday,
+    timeMin: encodeURIComponent(`${addDaysIso(monday, -1)}T18:00:00Z`),
+    timeMax: encodeURIComponent(`${addDaysIso(sunday, 1)}T12:00:00Z`),
   };
 }
 
@@ -205,7 +210,7 @@ async function findCalendarEventForDinner(
     }
   }
 
-  const { altDate, timeMin, timeMax } = getWeekSearchBounds(dinner);
+  const { monday, tuesday, wednesday, sunday, timeMin, timeMax } = getWeekSearchBounds(dinner);
   const listUrl = `https://www.googleapis.com/calendar/v3/calendars/${calendarId}/events?timeMin=${timeMin}&timeMax=${timeMax}&singleEvents=true`;
 
   const listResp = await fetch(listUrl, { headers: { Authorization: `Bearer ${token}` } });
@@ -219,13 +224,23 @@ async function findCalendarEventForDinner(
   const isManNight = (e: GcalEventItem) => (e.summary ?? '').toLowerCase().includes('man night');
   const isHostMatch = (e: GcalEventItem) => Boolean(hostFirst && (e.summary ?? '').toLowerCase().includes(hostFirst));
   const eventDate = (e: GcalEventItem) => getCentralDateFromEventStart(e.start, tz);
+  const weekItems = items.filter((e) => {
+    const d = eventDate(e);
+    return Boolean(d && d >= monday && d <= sunday);
+  });
+  const isTueOrWed = (e: GcalEventItem) => {
+    const d = eventDate(e);
+    return d === tuesday || d === wednesday;
+  };
 
   const match =
     (dinner.gcal_event_id ? items.find((e) => e.id === dinner.gcal_event_id) : undefined) ||
-    items.find((e) => eventDate(e) === dinner.dinner_date && isManNight(e) && isHostMatch(e)) ||
-    items.find((e) => eventDate(e) === dinner.dinner_date && isManNight(e)) ||
-    (altDate ? items.find((e) => eventDate(e) === altDate && isManNight(e) && isHostMatch(e)) : undefined) ||
-    (altDate ? items.find((e) => eventDate(e) === altDate && isManNight(e)) : undefined);
+    weekItems.find((e) => eventDate(e) === dinner.dinner_date && isManNight(e) && isHostMatch(e)) ||
+    weekItems.find((e) => eventDate(e) === dinner.dinner_date && isManNight(e)) ||
+    weekItems.find((e) => isTueOrWed(e) && isManNight(e) && isHostMatch(e)) ||
+    weekItems.find((e) => isTueOrWed(e) && isManNight(e)) ||
+    weekItems.find((e) => isManNight(e) && isHostMatch(e)) ||
+    weekItems.find((e) => isManNight(e));
 
   return { event: match };
 }

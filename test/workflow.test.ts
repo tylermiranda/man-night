@@ -11,7 +11,7 @@ import worker from '../src/index';
 import * as pushModule from '../src/push';
 import { createVapidAuthHeader, encryptWebPushPayload } from '../src/push';
 import type { Env, RestaurantRow } from '../src/types';
-import { addDaysToIsoDate, castNightVote, castRsvp, drawFourRandomPlaces, drawLuckyPlaces, formatShortDate, isFutureDinner, lockNight } from '../src/workflow';
+import { addDaysToIsoDate, castNightVote, castRsvp, drawFourRandomPlaces, drawLuckyPlaces, ensureNextScheduledDinner, formatShortDate, isFutureDinner, lockNight } from '../src/workflow';
 import { createTestD1 } from './d1-shim';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -1877,9 +1877,10 @@ describe('Man Night PWA Worker & Seed', () => {
   it('tracks What’s New releases, crew idea/bug credits, per-user seen state, and UI wiring (issue #11)', async () => {
     // 1. Changelog integrity
     const seenIds = new Set<string>();
-    expect(WHATS_NEW_RELEASES.length).toBeGreaterThanOrEqual(25);
-    expect(WHATS_NEW_RELEASES[0].id).toBe('2026-12-14-user-avatar-loading-placeholder');
-    expect(WHATS_NEW_RELEASES[0].issueNumber).toBe(30);
+    expect(WHATS_NEW_RELEASES.length).toBeGreaterThanOrEqual(26);
+    expect(WHATS_NEW_RELEASES[0].id).toBe('2026-12-15-change-night');
+    expect(WHATS_NEW_RELEASES[0].issueNumber).toBe(31);
+    expect(WHATS_NEW_RELEASES.some((e) => e.id === '2026-12-14-user-avatar-loading-placeholder' && e.issueNumber === 30)).toBe(true);
     expect(WHATS_NEW_RELEASES.some((e) => e.id === '2026-12-05-mobile-history-places-layout' && e.issueNumber === 29)).toBe(true);
     expect(WHATS_NEW_RELEASES.some((e) => e.id === '2026-11-24-comment-replies' && e.issueNumber === 28)).toBe(true);
     expect(WHATS_NEW_RELEASES.some((e) => e.id === '2026-11-24-proxy-crew-rsvp' && e.issueNumber === 27)).toBe(true);
@@ -4857,6 +4858,309 @@ describe('Man Night PWA Worker & Seed', () => {
       creditSlug: 'jacob',
       creditRole: 'bug_report',
     });
-    expect(swJs).toContain("const CACHE_NAME = 'man-night-shell-v32';");
+    expect(swJs).toMatch(/const CACHE_NAME = 'man-night-shell-v\d+';/);
+  });
+
+  it('supports Issue #31: allowing any crew member to switch or lock dinner night on current or upcoming weeks with push, reminders, calendar sync, and UI wiring', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-11-17T15:00:00Z')); // Tuesday Nov 17 09:00 CST
+
+    const { privateKey } = generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+    });
+
+    const gcalEnv: Env = {
+      ...env,
+      GCAL_SERVICE_ACCOUNT_EMAIL: 'man-night-cal-31@questly-b4e95.iam.gserviceaccount.com',
+      GCAL_PRIVATE_KEY: privateKey,
+    };
+
+    const gcalEvents: Record<
+      string,
+      { id: string; summary: string; location?: string; description?: string; start: { dateTime: string; timeZone?: string }; end: { dateTime: string; timeZone?: string } }
+    > = {
+      'rec_20261118T003000Z': {
+        id: 'rec_20261118T003000Z',
+        summary: "Man Night @ Eric's",
+        start: { dateTime: '2026-11-17T18:30:00-06:00', timeZone: 'America/Chicago' },
+        end: { dateTime: '2026-11-17T22:00:00-06:00', timeZone: 'America/Chicago' },
+      },
+    };
+    let createdGcalCount = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      const method = (init?.method || 'GET').toUpperCase();
+
+      if (url === 'https://oauth2.googleapis.com/token') {
+        return new Response(JSON.stringify({ access_token: 'mock-gcal-token-31', expires_in: 3600 }), { status: 200 });
+      }
+
+      if (url.startsWith('https://www.googleapis.com/calendar/v3/calendars/')) {
+        const parsed = new URL(url);
+        const parts = parsed.pathname.split('/');
+        const last = parts[parts.length - 1];
+
+        if (last === 'events' && method === 'GET') {
+          const tMin = Date.parse(parsed.searchParams.get('timeMin') || '');
+          const tMax = Date.parse(parsed.searchParams.get('timeMax') || '');
+          const items = Object.values(gcalEvents).filter((ev) => {
+            const t = Date.parse(ev.start.dateTime.includes('Z') || /[+-]\d{2}:\d{2}$/.test(ev.start.dateTime) ? ev.start.dateTime : `${ev.start.dateTime}-06:00`);
+            return t >= tMin && t <= tMax;
+          });
+          return new Response(JSON.stringify({ items }), { status: 200 });
+        }
+
+        if (last === 'events' && method === 'POST') {
+          createdGcalCount += 1;
+          const body = JSON.parse(String(init?.body || '{}'));
+          const id = `created_31_${createdGcalCount}`;
+          gcalEvents[id] = { id, ...body };
+          return new Response(JSON.stringify(gcalEvents[id]), { status: 200 });
+        }
+
+        const eventId = decodeURIComponent(last);
+        if (method === 'GET') {
+          const ev = gcalEvents[eventId];
+          return ev ? new Response(JSON.stringify(ev), { status: 200 }) : new Response('Not Found', { status: 404 });
+        }
+
+        if (method === 'PATCH') {
+          const ev = gcalEvents[eventId];
+          if (!ev) return new Response('Not Found', { status: 404 });
+          const patch = JSON.parse(String(init?.body || '{}'));
+          gcalEvents[eventId] = { ...ev, ...patch };
+          return new Response(JSON.stringify(gcalEvents[eventId]), { status: 200 });
+        }
+      }
+
+      return new Response('Unhandled URL', { status: 404 });
+    });
+
+    const pushSpy = vi.spyOn(pushModule, 'sendWebPushToSubscribers').mockResolvedValue({ sent: 1, failed: 0, removed: 0 });
+
+    const boot = (await (await worker.fetch(makeReq('/api/bootstrap'), gcalEnv)).json()) as {
+      thisWeek: { dinner: { id: number; week_key: string; dinner_date: string; day_of_week: string; status: string } };
+      upcoming: Array<{ id: number; week_key: string; dinner_date: string; day_of_week: string }>;
+    };
+    const activeId = boot.thisWeek.dinner.id;
+    const futureId = boot.upcoming[0].id;
+    const secondFutureId = boot.upcoming[1].id;
+
+    // 1. Rejects invalid weekday, non-string, completed dinner, and moving backwards to past Monday
+    const badDayRes = await worker.fetch(
+      makeReq('/api/week/night', 'POST', { dinnerId: activeId, dayOfWeek: 'Funday' }),
+      gcalEnv,
+    );
+    expect(badDayRes.status).toBe(400);
+
+    const numDayRes = await worker.fetch(
+      makeReq('/api/week/night', 'POST', { dinnerId: activeId, dayOfWeek: 123 }),
+      gcalEnv,
+    );
+    expect(numDayRes.status).toBe(400);
+
+    const histDinner = await gcalEnv.DB.prepare("SELECT id FROM dinners WHERE status = 'completed' LIMIT 1").first<{ id: number }>();
+    const completedRes = await worker.fetch(
+      makeReq('/api/week/night', 'POST', { dinnerId: histDinner!.id, dayOfWeek: 'Wednesday' }),
+      gcalEnv,
+    );
+    expect(completedRes.status).toBe(400);
+
+    const pastMondayRes = await worker.fetch(
+      makeReq('/api/week/night', 'POST', { dinnerId: activeId, dayOfWeek: 'Monday' }),
+      gcalEnv,
+    );
+    expect(pastMondayRes.status).toBe(400);
+
+    // 2. Non-host crew member (Heath) switches open night_poll (with a picked place) from Tuesday to Wednesday
+    const places = (await gcalEnv.DB.prepare('SELECT id, name FROM restaurants WHERE is_closed = 0 LIMIT 2').all<{ id: number; name: string }>()).results ?? [];
+    await worker.fetch(
+      makeReq('/api/week/pick-place', 'POST', { dinnerId: activeId, restaurantId: places[0].id, keepNightVote: true }),
+      gcalEnv,
+    );
+    pushSpy.mockClear();
+
+    const switchWedRes = await worker.fetch(
+      makeReq(
+        '/api/week/night',
+        'POST',
+        { dinnerId: activeId, dayOfWeek: 'Wednesday' },
+        { 'Cf-Access-Authenticated-User-Email': 'heath.thome@gmail.com' },
+      ),
+      gcalEnv,
+    );
+    expect(switchWedRes.status).toBe(200);
+    const switchWedBody = (await switchWedRes.json()) as {
+      ok: boolean;
+      changed: boolean;
+      dinner: {
+        id: number;
+        day_of_week: string;
+        dinner_date: string;
+        week_key: string;
+        status: string;
+        night_locked_at: string | null;
+        restaurant_id: number | null;
+        gcal_event_id: string | null;
+      };
+    };
+    expect(switchWedBody.ok).toBe(true);
+    expect(switchWedBody.changed).toBe(true);
+    expect(switchWedBody.dinner).toMatchObject({
+      id: activeId,
+      day_of_week: 'Wednesday',
+      dinner_date: '2026-11-18',
+      week_key: '2026-W47',
+      status: 'place_locked',
+      restaurant_id: places[0].id,
+      gcal_event_id: 'rec_20261118T003000Z',
+    });
+    expect(switchWedBody.dinner.night_locked_at).toBeTruthy();
+    expect(pushSpy).toHaveBeenCalledTimes(1);
+    expect(pushSpy.mock.calls[0][1].title).toContain('Wednesday');
+    expect(pushSpy.mock.calls[0][1].body).toContain('Heath');
+    expect(pushSpy.mock.calls[0][1].body).toContain('Wednesday');
+
+    // 3. Re-submitting Wednesday is idempotent and sends no duplicate push
+    const noopRes = await worker.fetch(
+      makeReq('/api/week/night', 'POST', { dinnerId: activeId, dayOfWeek: 'wednesday' }),
+      gcalEnv,
+    );
+    expect(noopRes.status).toBe(200);
+    const noopBody = (await noopRes.json()) as { ok: boolean; changed: boolean };
+    expect(noopBody.ok).toBe(true);
+    expect(noopBody.changed).toBe(false);
+    expect(pushSpy).toHaveBeenCalledTimes(1);
+
+    // 4. Moving locked dinner to Thursday resets reminders, patches GCal in-place, and triggers cron on Thursday (not Wednesday)
+    await gcalEnv.DB.prepare(
+      "UPDATE dinners SET rsvp_reminder_sent_at = datetime('now'), reminder_sent_at = datetime('now'), pre_event_sent_at = datetime('now') WHERE id = ?",
+    )
+      .bind(activeId)
+      .run();
+
+    const moveThuRes = await worker.fetch(
+      makeReq('/api/week/night', 'POST', { dinnerId: activeId, dayOfWeek: 'Thursday' }),
+      gcalEnv,
+    );
+    expect(moveThuRes.status).toBe(200);
+    const moveThuBody = (await moveThuRes.json()) as {
+      ok: boolean;
+      changed: boolean;
+      calendar: { synced: boolean };
+      dinner: {
+        day_of_week: string;
+        dinner_date: string;
+        week_key: string;
+        rsvp_reminder_sent_at: string | null;
+        reminder_sent_at: string | null;
+        pre_event_sent_at: string | null;
+      };
+    };
+    expect(moveThuBody.changed).toBe(true);
+    expect(moveThuBody.calendar.synced).toBe(true);
+    expect(moveThuBody.dinner.day_of_week).toBe('Thursday');
+    expect(moveThuBody.dinner.dinner_date).toBe('2026-11-19');
+    expect(moveThuBody.dinner.week_key).toBe('2026-W47');
+    expect(moveThuBody.dinner.rsvp_reminder_sent_at).toBeNull();
+    expect(moveThuBody.dinner.reminder_sent_at).toBeNull();
+    expect(moveThuBody.dinner.pre_event_sent_at).toBeNull();
+    expect(createdGcalCount).toBe(0);
+    expect(gcalEvents['rec_20261118T003000Z'].start.dateTime).toBe('2026-11-19T18:30:00');
+
+    // Wednesday 6:05 PM CST (2026-11-19T00:05:00Z) should NOT fire 30-min reminder; Thursday 6:05 PM CST (2026-11-20T00:05:00Z) SHOULD
+    const wedTick = await runWeeklyCronTick(gcalEnv, new Date('2026-11-19T00:05:00Z'));
+    expect(wedTick.actions).not.toContain(`sent_reminder:${boot.thisWeek.dinner.week_key}`);
+
+    const thuTick = await runWeeklyCronTick(gcalEnv, new Date('2026-11-20T00:05:00Z'));
+    expect(thuTick.actions).toContain(`sent_reminder:${boot.thisWeek.dinner.week_key}`);
+
+    // 5. Night poll without a place transitions to awaiting_pick; with a place poll transitions to noon_vote
+    await gcalEnv.DB.prepare(
+      "UPDATE dinners SET status = 'night_poll', night_locked_at = NULL, restaurant_id = NULL, noon_draw_ids = NULL WHERE id = ?",
+    )
+      .bind(futureId)
+      .run();
+    const awaitingRes = await worker.fetch(
+      makeReq('/api/week/night', 'POST', { dinnerId: futureId, dayOfWeek: 'Wednesday' }),
+      gcalEnv,
+    );
+    expect(awaitingRes.status).toBe(200);
+    const awaitingBody = (await awaitingRes.json()) as { dinner: { status: string; day_of_week: string; dinner_date: string } };
+    expect(awaitingBody.dinner.status).toBe('awaiting_pick');
+    expect(awaitingBody.dinner.day_of_week).toBe('Wednesday');
+    expect(awaitingBody.dinner.dinner_date).toBe('2026-11-25');
+
+    await gcalEnv.DB.prepare(
+      "UPDATE dinners SET status = 'night_poll', night_locked_at = NULL, restaurant_id = NULL, noon_draw_ids = ? WHERE id = ?",
+    )
+      .bind(JSON.stringify([places[0].id, places[1].id]), secondFutureId)
+      .run();
+    const noonVoteRes = await worker.fetch(
+      makeReq('/api/week/night', 'POST', { dinnerId: secondFutureId, dayOfWeek: 'Wednesday' }),
+      gcalEnv,
+    );
+    expect(noonVoteRes.status).toBe(200);
+    const noonVoteBody = (await noonVoteRes.json()) as { dinner: { status: string; day_of_week: string } };
+    expect(noonVoteBody.dinner.status).toBe('noon_vote');
+    expect(noonVoteBody.dinner.day_of_week).toBe('Wednesday');
+
+    // 6. Updates upcoming scheduled dinner, rejects cancelled dinner, and ensureNextScheduledDinner anchors to Tuesday
+    const schedBoot = (await (await worker.fetch(makeReq('/api/bootstrap'), gcalEnv)).json()) as {
+      upcoming: Array<{ id: number; dinner_date: string; day_of_week: string }>;
+    };
+    const latestUpcoming = schedBoot.upcoming[schedBoot.upcoming.length - 1];
+    await gcalEnv.DB.prepare("UPDATE dinners SET status = 'scheduled', night_locked_at = NULL WHERE id = ?")
+      .bind(latestUpcoming.id)
+      .run();
+    const moveUpcomingRes = await worker.fetch(
+      makeReq('/api/week/night', 'POST', { dinnerId: latestUpcoming.id, dayOfWeek: 'Thursday' }),
+      gcalEnv,
+    );
+    expect(moveUpcomingRes.status).toBe(200);
+    const moveUpcomingBody = (await moveUpcomingRes.json()) as { dinner: { day_of_week: string; dinner_date: string } };
+    expect(moveUpcomingBody.dinner.day_of_week).toBe('Thursday');
+
+    const afterBoot = (await (await worker.fetch(makeReq('/api/bootstrap'), gcalEnv)).json()) as {
+      upcoming: Array<{ id: number; dinner_date: string; day_of_week: string }>;
+    };
+    expect(afterBoot.upcoming.find((u) => u.id === latestUpcoming.id)?.day_of_week).toBe('Thursday');
+
+    await worker.fetch(makeReq('/api/week/cancel', 'POST', { dinnerId: futureId, reason: 'Out of town' }), gcalEnv);
+    const cancelledRes = await worker.fetch(
+      makeReq('/api/week/night', 'POST', { dinnerId: futureId, dayOfWeek: 'Thursday' }),
+      gcalEnv,
+    );
+    expect(cancelledRes.status).toBe(400);
+
+    await gcalEnv.DB.prepare('DELETE FROM dinners WHERE is_historical = 0 AND id NOT IN (?, ?)')
+      .bind(activeId, latestUpcoming.id)
+      .run();
+    await ensureNextScheduledDinner(gcalEnv.DB);
+    const createdNext = await gcalEnv.DB.prepare('SELECT day_of_week, dinner_date FROM dinners WHERE id > ? ORDER BY id DESC LIMIT 1')
+      .bind(latestUpcoming.id)
+      .first<{ day_of_week: string; dinner_date: string }>();
+    expect(createdNext?.day_of_week).toBe('Tuesday');
+    expect(createdNext?.dinner_date).toBe(addDaysToIsoDate(moveUpcomingBody.dinner.dinner_date, 5));
+
+    // 7. Changelog, UI wiring, and CACHE_NAME verification
+    const entry31 = WHATS_NEW_RELEASES.find((e) => e.issueNumber === 31);
+    expect(entry31).toMatchObject({
+      id: '2026-12-15-change-night',
+      creditSlug: 'tyler',
+      creditRole: 'bug_report',
+    });
+
+    const appJs = readFileSync(resolve(rootDir, 'public/app.js'), 'utf8');
+    expect(appJs).toContain('open-change-night');
+    expect(appJs).toContain('openChangeNightModal');
+    expect(appJs).toContain('/api/week/night');
+    expect(appJs).toContain('Switch / lock Wednesday');
+
+    const swJs = readFileSync(resolve(rootDir, 'public/sw.js'), 'utf8');
+    expect(swJs).toContain("const CACHE_NAME = 'man-night-shell-v33';");
   });
 });

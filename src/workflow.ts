@@ -72,6 +72,62 @@ export function formatShortDate(isoDate: string): string {
   return dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 }
 
+export const VALID_WEEKDAYS = [
+  'Monday',
+  'Tuesday',
+  'Wednesday',
+  'Thursday',
+  'Friday',
+  'Saturday',
+  'Sunday',
+] as const;
+
+export type WeekdayName = (typeof VALID_WEEKDAYS)[number];
+
+const WEEKDAY_TO_ISO_NUM: Record<WeekdayName, number> = {
+  Monday: 1,
+  Tuesday: 2,
+  Wednesday: 3,
+  Thursday: 4,
+  Friday: 5,
+  Saturday: 6,
+  Sunday: 7,
+};
+
+export function normalizeWeekday(raw: unknown): WeekdayName {
+  if (typeof raw !== 'string') {
+    throw new Error('Invalid day of week (expected Monday through Sunday)');
+  }
+  const clean = raw.trim().toLowerCase();
+  const matched = VALID_WEEKDAYS.find((d) => d.toLowerCase() === clean);
+  if (!matched) {
+    throw new Error('Invalid day of week (expected Monday through Sunday)');
+  }
+  return matched;
+}
+
+export function parseOptionalWeekday(raw: unknown): WeekdayName | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw === 'string' && raw.trim() === '') return undefined;
+  return normalizeWeekday(raw);
+}
+
+function resolveTargetWeekday(existingDay: string, explicit?: WeekdayName): WeekdayName {
+  if (explicit) return explicit;
+  try {
+    return normalizeWeekday(existingDay);
+  } catch {
+    return 'Tuesday';
+  }
+}
+
+export function getDateForWeekdayInIsoWeek(isoDate: string, targetDay: WeekdayName): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  const currentIsoDow = dt.getUTCDay() || 7;
+  return addDaysToIsoDate(isoDate, WEEKDAY_TO_ISO_NUM[targetDay] - currentIsoDow);
+}
+
 export function normalizeStartTime(raw: string): string {
   const trimmed = String(raw || '').trim();
   const match = /^(\d{1,2}):(\d{2})$/.exec(trimmed);
@@ -601,12 +657,7 @@ export async function lockNight(env: Env, dinnerId: number): Promise<DinnerRow |
   }
 
   const winningDay: 'Tuesday' | 'Wednesday' = tue >= wed ? 'Tuesday' : 'Wednesday';
-  let newDate = dinner.dinner_date;
-  if (dinner.day_of_week === 'Tuesday' && winningDay === 'Wednesday') {
-    newDate = addDaysToIsoDate(dinner.dinner_date, 1);
-  } else if (dinner.day_of_week === 'Wednesday' && winningDay === 'Tuesday') {
-    newDate = addDaysToIsoDate(dinner.dinner_date, -1);
-  }
+  const newDate = getDateForWeekdayInIsoWeek(dinner.dinner_date, winningDay);
 
   const existingPollIds = parseIdListJson(dinner.noon_draw_ids);
   const nextStatus = dinner.restaurant_id
@@ -673,7 +724,7 @@ export async function lockPlace(
   restaurantId: number,
   chosenVia: 'picker' | 'noon_draw' | 'host_poll',
   voteSummary = '',
-  dayChoice?: 'Tuesday' | 'Wednesday',
+  dayChoice?: WeekdayName,
   options?: { keepNightVote?: boolean },
 ): Promise<{ dinner: DinnerRow; restaurant: RestaurantRow; calendar: { synced: boolean; reason?: string } }> {
   const existing = await env.DB.prepare('SELECT * FROM dinners WHERE id = ?').bind(dinnerId).first<DinnerRow>();
@@ -761,19 +812,8 @@ export async function lockPlace(
     return { dinner: updated, restaurant: updatedRestaurant, calendar: { synced: cal.synced, reason: cal.reason } };
   }
 
-  const targetDay: 'Tuesday' | 'Wednesday' =
-    dayChoice === 'Tuesday' || dayChoice === 'Wednesday'
-      ? dayChoice
-      : existing.day_of_week === 'Wednesday'
-        ? 'Wednesday'
-        : 'Tuesday';
-
-  let newDate = existing.dinner_date;
-  if (existing.day_of_week === 'Tuesday' && targetDay === 'Wednesday') {
-    newDate = addDaysToIsoDate(existing.dinner_date, 1);
-  } else if (existing.day_of_week === 'Wednesday' && targetDay === 'Tuesday') {
-    newDate = addDaysToIsoDate(existing.dinner_date, -1);
-  }
+  const targetDay = resolveTargetWeekday(existing.day_of_week, dayChoice);
+  const newDate = getDateForWeekdayInIsoWeek(existing.dinner_date, targetDay);
   const newWeekKey = isoWeekKey(newDate);
   const wasEarlyAdvanceLock = existing.status === 'scheduled' || existing.status === 'night_poll';
 
@@ -881,7 +921,7 @@ export async function createPlacePoll(
   env: Env,
   dinnerId: number,
   restaurantIds: number[],
-  options?: { keepNightVote?: boolean; dayChoice?: 'Tuesday' | 'Wednesday' },
+  options?: { keepNightVote?: boolean; dayChoice?: WeekdayName },
 ): Promise<{ dinner: DinnerRow; candidates: RestaurantRow[] }> {
   const existing = await env.DB.prepare('SELECT * FROM dinners WHERE id = ?').bind(dinnerId).first<DinnerRow>();
   if (!existing) throw new Error('Dinner not found');
@@ -944,18 +984,8 @@ export async function createPlacePoll(
       .bind(drawIdsJson, dinnerId)
       .run();
   } else {
-    const targetDay: 'Tuesday' | 'Wednesday' =
-      options?.dayChoice === 'Tuesday' || options?.dayChoice === 'Wednesday'
-        ? options.dayChoice
-        : existing.day_of_week === 'Wednesday'
-          ? 'Wednesday'
-          : 'Tuesday';
-    let newDate = existing.dinner_date;
-    if (existing.day_of_week === 'Tuesday' && targetDay === 'Wednesday') {
-      newDate = addDaysToIsoDate(existing.dinner_date, 1);
-    } else if (existing.day_of_week === 'Wednesday' && targetDay === 'Tuesday') {
-      newDate = addDaysToIsoDate(existing.dinner_date, -1);
-    }
+    const targetDay = resolveTargetWeekday(existing.day_of_week, options?.dayChoice);
+    const newDate = getDateForWeekdayInIsoWeek(existing.dinner_date, targetDay);
     await env.DB.prepare(
       `UPDATE dinners
        SET restaurant_id = NULL,
@@ -1174,7 +1204,8 @@ export async function ensureNextScheduledDinner(db: D1Database): Promise<void> {
     .first<{ cnt: number }>();
   if (Number(upcomingCountRow?.cnt ?? 0) >= 3) return;
 
-  const nextDate = addDaysToIsoDate(latestDateRow.dinner_date, 7);
+  const latestTuesday = getDateForWeekdayInIsoWeek(latestDateRow.dinner_date, 'Tuesday');
+  const nextDate = addDaysToIsoDate(latestTuesday, 7);
   const lastIdx = rotation.findIndex((u) => u.slug === latestHostRow?.host_slug);
   const nextHost = rotation[(lastIdx >= 0 ? lastIdx + 1 : 0) % rotation.length];
 
@@ -1478,6 +1509,139 @@ export async function updateDinnerStartTime(
       title: `Man Night moved to ${newLabel} (${dateLabel})`,
       body: `${actor.name} changed ${updated.host_label}'s night (${dayDateLabel}) from ${oldLabel} to ${newLabel}.`,
       tag: `night-time-${dinnerId}`,
+      url: env.APP_URL,
+      dinnerId,
+    },
+    'all',
+  );
+
+  return {
+    dinner: updated,
+    changed: true,
+    calendar: { synced: cal.synced, reason: cal.reason },
+    push,
+  };
+}
+
+export async function updateDinnerNight(
+  env: Env,
+  dinnerId: number,
+  rawDayOfWeek: unknown,
+  actor: Pick<UserRow, 'slug' | 'name'>,
+): Promise<{
+  dinner: DinnerRow;
+  changed: boolean;
+  calendar: { synced: boolean; reason?: string };
+  push: { sent: number; failed: number; removed: number };
+}> {
+  const targetDay = normalizeWeekday(rawDayOfWeek);
+  const dinner = await env.DB.prepare('SELECT * FROM dinners WHERE id = ?').bind(dinnerId).first<DinnerRow>();
+  if (!dinner) throw new Error('Dinner not found');
+  if (dinner.is_historical === 1 || dinner.status === 'completed') {
+    throw new Error('Completed dinners cannot have their night changed');
+  }
+  if (dinner.status === 'cancelled') {
+    throw new Error('This night has been cancelled');
+  }
+
+  const tz = env.CLUB_TIMEZONE || 'America/Chicago';
+  const todayStr = getCentralDateStr(new Date(), tz);
+  const active = await getActiveDinner(env.DB);
+  if (dinner.id !== active?.id && dinner.dinner_date < todayStr) {
+    throw new Error('Only current or future dinners can have their night changed');
+  }
+
+  const newDate = getDateForWeekdayInIsoWeek(dinner.dinner_date, targetDay);
+  const newWeekKey = isoWeekKey(newDate);
+  if (newDate < todayStr) {
+    throw new Error('Cannot move dinner to a past date');
+  }
+
+  const wasNightOpen = !dinner.night_locked_at && (dinner.status === 'scheduled' || dinner.status === 'night_poll');
+  const existingPollIds = parseIdListJson(dinner.noon_draw_ids);
+  const nextStatus: DinnerStatus = wasNightOpen
+    ? dinner.restaurant_id
+      ? 'place_locked'
+      : existingPollIds.length >= 2
+        ? 'noon_vote'
+        : 'awaiting_pick'
+    : dinner.status;
+
+  if (!wasNightOpen && dinner.day_of_week === targetDay && dinner.dinner_date === newDate) {
+    return {
+      dinner,
+      changed: false,
+      calendar: { synced: false, reason: 'unchanged' },
+      push: { sent: 0, failed: 0, removed: 0 },
+    };
+  }
+
+  const nowMinutes = getCentralMinutesOfDay(new Date(), tz);
+  const startMin = parseHHMMToMinutes(dinner.start_time || '18:30');
+  const resetRsvpReminder = todayStr < newDate || (todayStr === newDate && nowMinutes < 17 * 60);
+  const resetReminder = todayStr < newDate || (todayStr === newDate && nowMinutes < startMin - 30);
+  const resetPreEvent = todayStr < newDate || (todayStr === newDate && nowMinutes < startMin - 5);
+
+  await env.DB.prepare(
+    `UPDATE dinners
+     SET day_of_week = ?,
+         dinner_date = ?,
+         week_key = ?,
+         status = ?,
+         night_locked_at = COALESCE(night_locked_at, datetime('now')),
+         rsvp_reminder_sent_at = CASE WHEN ? = 1 THEN NULL ELSE rsvp_reminder_sent_at END,
+         reminder_sent_at = CASE WHEN ? = 1 THEN NULL ELSE reminder_sent_at END,
+         pre_event_sent_at = CASE WHEN ? = 1 THEN NULL ELSE pre_event_sent_at END,
+         updated_at = datetime('now')
+     WHERE id = ?`,
+  )
+    .bind(
+      targetDay,
+      newDate,
+      newWeekKey,
+      nextStatus,
+      resetRsvpReminder ? 1 : 0,
+      resetReminder ? 1 : 0,
+      resetPreEvent ? 1 : 0,
+      dinnerId,
+    )
+    .run();
+
+  const updated = (await env.DB.prepare('SELECT * FROM dinners WHERE id = ?').bind(dinnerId).first<DinnerRow>())!;
+  const place = updated.restaurant_id
+    ? await env.DB.prepare('SELECT * FROM restaurants WHERE id = ?').bind(updated.restaurant_id).first<RestaurantRow>()
+    : null;
+
+  const dayChanged = dinner.day_of_week !== targetDay || dinner.dinner_date !== newDate;
+  const calNote = dayChanged
+    ? `Night moved from ${dinner.day_of_week} to ${targetDay} (${newDate}) by ${actor.name}.`
+    : `Night locked to ${targetDay} (${newDate}) by ${actor.name}.`;
+
+  const cal = await syncCalendarAndPersistEventId(env, updated, place, {
+    note: calNote,
+    createIfMissing: Boolean(place) || updated.status !== 'scheduled',
+  });
+
+  const oldDateLabel = formatShortDate(dinner.dinner_date);
+  const newDateLabel = formatShortDate(updated.dinner_date);
+  const timeLabel = formatTime12h(updated.start_time || '18:30');
+  const placePart = place ? ` at ${place.name}` : '';
+
+  const pushTitle = dayChanged
+    ? `Man Night moved to ${targetDay} (${newDateLabel})`
+    : `Night locked: ${targetDay} (${newDateLabel})`;
+  const pushBody = dayChanged
+    ? wasNightOpen
+      ? `${actor.name} set ${updated.host_label}'s night${placePart} to ${targetDay}, ${newDateLabel} · ${timeLabel}.`
+      : `${actor.name} moved ${updated.host_label}'s night${placePart} from ${dinner.day_of_week}, ${oldDateLabel} to ${targetDay}, ${newDateLabel} · ${timeLabel}.`
+    : `${actor.name} locked ${updated.host_label}'s night${placePart} for ${targetDay}, ${newDateLabel} · ${timeLabel}.`;
+
+  const push = await sendWebPushToSubscribers(
+    env,
+    {
+      title: pushTitle,
+      body: pushBody,
+      tag: `night-day-${dinnerId}`,
       url: env.APP_URL,
       dinnerId,
     },

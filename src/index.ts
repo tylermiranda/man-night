@@ -37,6 +37,7 @@ import {
   lockNight,
   lockPlace,
   openNoonDraw,
+  parseOptionalWeekday,
   resolveClosingFlag,
   restoreNight,
   safeRestaurantSelectSql,
@@ -45,9 +46,19 @@ import {
   submitRating,
   syncCurrentAndUpcomingCalendar,
   updateBeer,
+  updateDinnerNight,
   updateDinnerStartTime,
   uploadMealPhoto,
+  type WeekdayName,
 } from './workflow';
+
+function parseLenientWeekday(raw: unknown): WeekdayName | undefined {
+  try {
+    return parseOptionalWeekday(raw);
+  } catch {
+    return undefined;
+  }
+}
 
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -88,6 +99,7 @@ function getFriendlyFeatureName(path: string, method: string): string {
   if (path === '/api/week/poll') return 'Place Poll';
   if (path === '/api/week/rsvp') return 'RSVP';
   if (path === '/api/week/time') return 'Change Dinner Time';
+  if (path === '/api/week/night') return 'Change Dinner Night';
   if (path === '/api/week/comment' || path === '/api/week/comments') return 'Night Comment';
   if (path === '/api/dinners' && method === 'GET') return 'View Dinners';
   if (path === '/api/places' && method === 'GET') return 'View Places';
@@ -1257,8 +1269,7 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
         ? await env.DB.prepare('SELECT id FROM dinners WHERE id = ?').bind(body.dinnerId).first<{ id: number }>()
         : await getActiveDinner(env.DB);
       if (!dinner) return json({ error: 'No active dinner found' }, 404);
-      const dayChoice =
-        body.dayOfWeek === 'Tuesday' || body.dayOfWeek === 'Wednesday' ? body.dayOfWeek : undefined;
+      const dayChoice = parseLenientWeekday(body.dayOfWeek);
       const res = await lockPlace(
         env,
         dinner.id,
@@ -1285,8 +1296,7 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
         ? await env.DB.prepare('SELECT id FROM dinners WHERE id = ?').bind(body.dinnerId).first<{ id: number }>()
         : await getActiveDinner(env.DB);
       if (!dinner) return json({ error: 'No active dinner found' }, 404);
-      const dayChoice =
-        body.dayOfWeek === 'Tuesday' || body.dayOfWeek === 'Wednesday' ? body.dayOfWeek : undefined;
+      const dayChoice = parseLenientWeekday(body.dayOfWeek);
       const res = await createPlacePoll(env, dinner.id, body.restaurantIds.map(Number), {
         keepNightVote: body.keepNightVote,
         dayChoice,
@@ -1384,8 +1394,7 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
         return json({ error: 'No restaurants available' }, 400);
       }
 
-      const dayChoice =
-        body.dayOfWeek === 'Tuesday' || body.dayOfWeek === 'Wednesday' ? body.dayOfWeek : undefined;
+      const dayChoice = parseLenientWeekday(body.dayOfWeek);
 
       if (mode === 'pick') {
         const res = await lockPlace(
@@ -1574,6 +1583,16 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
         : await getActiveDinner(env.DB);
       if (!dinner) return json({ error: 'No active dinner found' }, 404);
       const res = await updateDinnerStartTime(env, dinner.id, body.startTime, user);
+      return json({ ok: true, ...res });
+    }
+
+    if (path === '/api/week/night' && method === 'POST') {
+      const body = await readJson<{ dinnerId?: number; dayOfWeek?: unknown }>(request);
+      const dinner = body.dinnerId
+        ? await env.DB.prepare('SELECT id FROM dinners WHERE id = ?').bind(body.dinnerId).first<{ id: number }>()
+        : await getActiveDinner(env.DB);
+      if (!dinner) return json({ error: 'No active dinner found' }, 404);
+      const res = await updateDinnerNight(env, dinner.id, body.dayOfWeek, user);
       return json({ ok: true, ...res });
     }
 

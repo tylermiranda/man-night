@@ -30,6 +30,7 @@ const state = {
   ratingScore: 5,
   modalRatingScore: 5,
   pickerDay: 'Tuesday',
+  changeNightDay: 'Tuesday',
   pickerKeepNightVote: true,
   pickerAllowKeepNightVote: false,
   pickerFilter: 'all',
@@ -211,6 +212,24 @@ function monthLabel(iso) {
   const [y, m, d] = iso.split('-').map(Number);
   const dt = new Date(Date.UTC(y, m - 1, d));
   return dt.toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+}
+
+const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const WEEKDAY_TO_ISO = { Monday: 1, Tuesday: 2, Wednesday: 3, Thursday: 4, Friday: 5, Saturday: 6, Sunday: 7 };
+
+function normalizeWeekdayUi(raw, fallback = 'Tuesday') {
+  if (typeof raw !== 'string') return fallback;
+  const clean = raw.trim().toLowerCase();
+  return WEEKDAYS.find((d) => d.toLowerCase() === clean) || fallback;
+}
+
+function dateForWeekdayInIsoWeek(isoDate, targetDay) {
+  if (!isoDate) return '';
+  const day = normalizeWeekdayUi(targetDay);
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  const currentIsoDow = dt.getUTCDay() || 7;
+  return shiftIsoDate(isoDate, WEEKDAY_TO_ISO[day] - currentIsoDow);
 }
 
 function shiftIsoDate(isoDate, deltaDays) {
@@ -981,22 +1000,22 @@ function summarizeNightVotes(nightVotes, winningDay) {
   const tueTotal = tueOnly.length + bothOnly.length;
   const wedTotal = wedOnly.length + bothOnly.length;
   const totalVoters = votes.length;
-  const winner =
-    winningDay === 'Wednesday'
-      ? 'Wednesday'
-      : winningDay === 'Tuesday'
-        ? 'Tuesday'
-        : tueTotal >= wedTotal
-          ? 'Tuesday'
-          : 'Wednesday';
+  const winner = WEEKDAYS.includes(winningDay)
+    ? winningDay
+    : tueTotal >= wedTotal
+      ? 'Tuesday'
+      : 'Wednesday';
 
   let headline;
   let shortLabel;
   if (totalVoters === 0) {
-    headline = winner === 'Wednesday' ? 'No votes cast · Set to Wednesday' : 'No votes cast · Tuesday default';
+    headline = winner !== 'Tuesday' ? `No votes cast · Set to ${winner}` : 'No votes cast · Tuesday default';
     shortLabel = '0 votes';
   } else if (tueTotal === wedTotal) {
-    headline = `Tied ${tueTotal}–${wedTotal} · ${winner} wins tie`;
+    headline =
+      winner === 'Tuesday' || winner === 'Wednesday'
+        ? `Tied ${tueTotal}–${wedTotal} · ${winner} wins tie`
+        : `Tied ${tueTotal}–${wedTotal} · Moved to ${winner}`;
     shortLabel = `Tied ${tueTotal}–${wedTotal}`;
   } else {
     const leadDay = tueTotal > wedTotal ? 'Tuesday' : 'Wednesday';
@@ -1183,8 +1202,8 @@ function renderWeekView() {
   const nightOpen = !isCancelled && !d.night_locked_at && (d.status === 'scheduled' || d.status === 'night_poll');
   const hasPlacePoll = !d.restaurant_id && (tw.noonCandidates || []).length >= 2;
   const hasPickedPlace = Boolean(d.restaurant_id && tw.place);
-  const tueDate = d.day_of_week === 'Wednesday' ? shiftIsoDate(d.dinner_date, -1) : d.dinner_date;
-  const wedDate = d.day_of_week === 'Tuesday' ? shiftIsoDate(d.dinner_date, 1) : d.dinner_date;
+  const tueDate = dateForWeekdayInIsoWeek(d.dinner_date, 'Tuesday');
+  const wedDate = dateForWeekdayInIsoWeek(d.dinner_date, 'Wednesday');
 
   let statusPill = `<span class="badge badge-red">Night vote open</span>`;
   if (isCancelled) {
@@ -1327,6 +1346,11 @@ function renderWeekView() {
       </div>
       ${reasonBoxHtml}
       ${renderNightVoteReasons(tw.nightVotes, 'Crew vote reasons')}
+      <div class="btn-row" style="margin-top:12px;">
+        <button class="btn btn-outline btn-sm" data-action="open-change-night" data-dinner-id="${d.id}">${
+          wedCount > tueCount ? 'Switch / lock Wednesday' : 'Change / lock night'
+        }</button>
+      </div>
     `;
 
     if (hasPickedPlace) {
@@ -1346,6 +1370,7 @@ function renderWeekView() {
             ${hasEbReview(tw.place) ? `<a class="btn btn-outline" href="${esc(tw.place.eb_review_url)}" target="_blank" rel="noopener">E.B. Review ↗</a>` : ''}
             <button class="btn btn-outline" data-action="open-picker" data-dinner-id="${d.id}" data-day="${esc(d.day_of_week)}" data-host="${esc(d.host_label)}" data-date="${esc(d.dinner_date)}" data-night-open="1">Change place</button>
             <button class="btn btn-secondary" data-action="open-poll-builder" data-dinner-id="${d.id}">Switch to poll</button>
+            <button class="btn btn-secondary" data-action="open-change-night" data-dinner-id="${d.id}">Change night</button>
             <button class="btn btn-secondary" data-action="open-change-time" data-dinner-id="${d.id}">Change time</button>
             <button class="btn btn-secondary" data-action="open-cancel-night" data-dinner-id="${d.id}">Cancel night</button>
           </div>
@@ -1365,6 +1390,7 @@ function renderWeekView() {
             <button class="btn btn-primary btn-sm" data-action="close-place-poll" data-dinner-id="${d.id}">Lock winning place</button>
             <button class="btn btn-outline btn-sm" data-action="open-poll-builder" data-dinner-id="${d.id}">Edit poll</button>
             <button class="btn btn-secondary btn-sm" data-action="open-picker" data-dinner-id="${d.id}" data-day="${esc(d.day_of_week)}" data-host="${esc(d.host_label)}" data-date="${esc(d.dinner_date)}" data-night-open="1">Pick 1 spot instead</button>
+            <button class="btn btn-secondary btn-sm" data-action="open-change-night" data-dinner-id="${d.id}">Change night</button>
             <button class="btn btn-secondary btn-sm" data-action="open-change-time" data-dinner-id="${d.id}">Change time</button>
             <button class="btn btn-secondary btn-sm" data-action="open-cancel-night" data-dinner-id="${d.id}">Cancel night</button>
           </div>
@@ -1389,6 +1415,7 @@ function renderWeekView() {
             <button class="btn btn-lucky" data-action="open-lucky" data-dinner-id="${d.id}" data-day="${esc(d.day_of_week)}" data-host="${esc(d.host_label)}" data-date="${esc(d.dinner_date)}" data-night-open="1">🎲 I’m Feeling Lucky</button>
             <button class="btn btn-outline" data-action="open-poll-builder" data-dinner-id="${d.id}">Create place poll</button>
             <button class="btn btn-secondary" data-action="open-pass-swap">Pass / Swap turn</button>
+            <button class="btn btn-secondary" data-action="open-change-night" data-dinner-id="${d.id}">Change night</button>
             <button class="btn btn-secondary" data-action="open-change-time" data-dinner-id="${d.id}">Change time</button>
             <button class="btn btn-secondary" data-action="open-cancel-night" data-dinner-id="${d.id}">Cancel night</button>
           </div>
@@ -1411,6 +1438,7 @@ function renderWeekView() {
         <button class="btn btn-lucky" data-action="open-lucky" data-dinner-id="${d.id}" data-day="${esc(d.day_of_week)}" data-host="${esc(d.host_label)}" data-date="${esc(d.dinner_date)}">🎲 I’m Feeling Lucky</button>
         <button class="btn btn-outline" data-action="open-poll-builder" data-dinner-id="${d.id}">Create place poll</button>
         <button class="btn btn-secondary" data-action="open-pass-swap">Pass / Swap turn</button>
+        <button class="btn btn-secondary" data-action="open-change-night" data-dinner-id="${d.id}">Change night</button>
         <button class="btn btn-secondary" data-action="open-change-time" data-dinner-id="${d.id}">Change time</button>
         <button class="btn btn-secondary" data-action="open-cancel-night" data-dinner-id="${d.id}">Cancel night</button>
       </div>
@@ -1430,6 +1458,7 @@ function renderWeekView() {
         <button class="btn btn-primary btn-sm" data-action="close-place-poll" data-dinner-id="${d.id}">Lock winning place</button>
         <button class="btn btn-outline btn-sm" data-action="open-poll-builder" data-dinner-id="${d.id}">Edit poll</button>
         <button class="btn btn-secondary btn-sm" data-action="open-picker" data-dinner-id="${d.id}" data-day="${esc(d.day_of_week)}" data-host="${esc(d.host_label)}" data-date="${esc(d.dinner_date)}">Pick 1 place directly</button>
+        <button class="btn btn-secondary btn-sm" data-action="open-change-night" data-dinner-id="${d.id}">Change night</button>
         <button class="btn btn-secondary btn-sm" data-action="open-change-time" data-dinner-id="${d.id}">Change time</button>
         <button class="btn btn-secondary btn-sm" data-action="open-cancel-night" data-dinner-id="${d.id}">Cancel night</button>
       </div>
@@ -1453,6 +1482,7 @@ function renderWeekView() {
         ${hasEbReview(tw.place) ? `<a class="btn btn-outline" href="${esc(tw.place.eb_review_url)}" target="_blank" rel="noopener">E.B. Review ↗</a>` : ''}
         <button class="btn btn-outline" data-action="open-picker" data-dinner-id="${d.id}" data-day="${esc(d.day_of_week)}" data-host="${esc(d.host_label)}" data-date="${esc(d.dinner_date)}">Change place</button>
         <button class="btn btn-secondary" data-action="open-poll-builder" data-dinner-id="${d.id}">Switch to poll</button>
+        <button class="btn btn-secondary" data-action="open-change-night" data-dinner-id="${d.id}">Change night</button>
         <button class="btn btn-secondary" data-action="open-change-time" data-dinner-id="${d.id}">Change time</button>
         <button class="btn btn-secondary" data-action="open-cancel-night" data-dinner-id="${d.id}">Cancel night</button>
       </div>
@@ -1789,6 +1819,7 @@ function renderWeekView() {
           ${badge}
           <button class="link-btn" style="font-size:12px;" data-action="open-picker" data-dinner-id="${u.id}" data-day="${esc(u.day_of_week)}" data-host="${esc(u.host_label)}" data-date="${esc(u.dinner_date)}" data-night-open="${nightFlag}">Change</button>
           <button class="link-btn" style="font-size:12px;" data-action="open-poll-builder" data-dinner-id="${u.id}">Poll</button>
+          <button class="link-btn" style="font-size:12px;" data-action="open-change-night" data-dinner-id="${u.id}">Night</button>
           <button class="link-btn" style="font-size:12px;" data-action="open-change-time" data-dinner-id="${u.id}">Time</button>
           <button class="link-btn" style="font-size:12px;color:var(--muted);" data-action="open-cancel-night" data-dinner-id="${u.id}">Cancel</button>
         `;
@@ -1797,6 +1828,7 @@ function renderWeekView() {
           <span class="badge badge-red">🗳 Poll (${pollIds.length} spots)</span>
           <button class="link-btn" style="font-size:12px;" data-action="open-poll-builder" data-dinner-id="${u.id}">Edit poll</button>
           <button class="link-btn" style="font-size:12px;" data-action="open-picker" data-dinner-id="${u.id}" data-day="${esc(u.day_of_week)}" data-host="${esc(u.host_label)}" data-date="${esc(u.dinner_date)}" data-night-open="${nightFlag}">Pick</button>
+          <button class="link-btn" style="font-size:12px;" data-action="open-change-night" data-dinner-id="${u.id}">Night</button>
           <button class="link-btn" style="font-size:12px;" data-action="open-change-time" data-dinner-id="${u.id}">Time</button>
           <button class="link-btn" style="font-size:12px;color:var(--muted);" data-action="open-cancel-night" data-dinner-id="${u.id}">Cancel</button>
         `;
@@ -1805,6 +1837,7 @@ function renderWeekView() {
           <button class="btn btn-outline btn-sm" style="min-height:28px;padding:3px 10px;font-size:12px;" data-action="open-picker" data-dinner-id="${u.id}" data-day="${esc(u.day_of_week)}" data-host="${esc(u.host_label)}" data-date="${esc(u.dinner_date)}" data-night-open="${nightFlag}">Pick in advance</button>
           <button class="btn btn-lucky btn-sm" style="min-height:28px;padding:3px 10px;font-size:12px;" data-action="open-lucky" data-dinner-id="${u.id}" data-day="${esc(u.day_of_week)}" data-host="${esc(u.host_label)}" data-date="${esc(u.dinner_date)}" data-night-open="${nightFlag}">🎲 Lucky</button>
           <button class="btn btn-secondary btn-sm" style="min-height:28px;padding:3px 10px;font-size:12px;" data-action="open-poll-builder" data-dinner-id="${u.id}">Poll</button>
+          <button class="link-btn" style="font-size:12px;" data-action="open-change-night" data-dinner-id="${u.id}">Night</button>
           <button class="link-btn" style="font-size:12px;" data-action="open-change-time" data-dinner-id="${u.id}">Time</button>
           <button class="link-btn" style="font-size:12px;color:var(--muted);" data-action="open-cancel-night" data-dinner-id="${u.id}">Cancel</button>
         `;
@@ -3310,7 +3343,7 @@ async function openPlacePickerModal(mode, dinnerId = null, dinnerDate = null, op
       ? `Add place for ${fmtDate(dinnerDate)}`
       : `Pick place for ${hostLabel}${dinnerDate ? ` (${fmtShortDate(dinnerDate)})` : ''}`;
 
-  state.pickerDay = opts.dayOfWeek === 'Wednesday' ? 'Wednesday' : 'Tuesday';
+  state.pickerDay = normalizeWeekdayUi(opts.dayOfWeek);
   let daySelectorHtml = '';
   if (mode === 'pick') {
     if (opts.nightOpen) {
@@ -3538,7 +3571,7 @@ async function openPollBuilderModal(dinnerId, presetIds = null) {
   if (!target) return;
 
   const nightOpen = !target.night_locked_at && (target.status === 'scheduled' || target.status === 'night_poll');
-  const dayOfWeek = target.day_of_week === 'Wednesday' ? 'Wednesday' : 'Tuesday';
+  const dayOfWeek = normalizeWeekdayUi(target.day_of_week);
   const existingIds = parsePollIds(target.noon_draw_ids);
   state.pollCandidateIds = Array.isArray(presetIds) ? presetIds.slice(0, 6) : existingIds.slice(0, 6);
   state.pollSearchQuery = '';
@@ -3790,7 +3823,7 @@ async function openLuckyModal(dinnerId, opts = {}) {
   state.luckyPoolUsed = 'any';
   state.luckyEligibleCount = 0;
   state.luckyLoading = true;
-  state.pickerDay = (opts.dayOfWeek || target?.day_of_week) === 'Wednesday' ? 'Wednesday' : 'Tuesday';
+  state.pickerDay = normalizeWeekdayUi(opts.dayOfWeek || target?.day_of_week);
   state.pickerAllowKeepNightVote = state.luckyNightOpen;
   state.pickerKeepNightVote = state.luckyNightOpen;
 
@@ -3950,6 +3983,114 @@ function openChangeTimeModal(dinnerId) {
       <div class="btn-row" style="justify-content:flex-end;margin-top:4px;">
         <button class="btn btn-secondary btn-sm" data-action="close-modal">Cancel</button>
         <button id="confirm-change-time-btn" class="btn btn-primary btn-sm" data-action="exec-change-time" data-dinner-id="${target.id}">Update time &amp; notify</button>
+      </div>
+    </div>
+  `);
+}
+
+function openChangeNightModal(dinnerId) {
+  const b = state.bootstrap;
+  const target =
+    b?.thisWeek?.dinner?.id === dinnerId
+      ? b.thisWeek.dinner
+      : (b?.upcoming || []).find((u) => u.id === dinnerId) || b?.thisWeek?.dinner;
+  if (!target) return;
+
+  const isActiveWeek = b?.thisWeek?.dinner?.id === target.id;
+  const isNightOpen = !target.night_locked_at && (target.status === 'scheduled' || target.status === 'night_poll');
+  const nightVotes = isActiveWeek ? b?.thisWeek?.nightVotes || [] : [];
+  const tueVotes = nightVotes.filter((v) => v.choice === 'tuesday' || v.choice === 'both').length;
+  const wedVotes = nightVotes.filter((v) => v.choice === 'wednesday' || v.choice === 'both').length;
+  const todayIso = getTodayCentralIso();
+
+  const dayDates = {};
+  for (const day of WEEKDAYS) {
+    dayDates[day] = dateForWeekdayInIsoWeek(target.dinner_date, day);
+  }
+  const currentDay = normalizeWeekdayUi(target.day_of_week);
+  let defaultDay = currentDay;
+  if (isNightOpen && isActiveWeek && wedVotes > tueVotes && dayDates.Wednesday >= todayIso) {
+    defaultDay = 'Wednesday';
+  } else if (isNightOpen && isActiveWeek && tueVotes > wedVotes && dayDates.Tuesday >= todayIso) {
+    defaultDay = 'Tuesday';
+  } else if (dayDates[currentDay] < todayIso) {
+    defaultDay = WEEKDAYS.find((day) => dayDates[day] >= todayIso) || currentDay;
+  }
+  state.changeNightDay = defaultDay;
+
+  const voteHintHtml =
+    isActiveWeek && nightVotes.length > 0
+      ? `<div class="host-shortcut-box">
+           <strong>Current vote tally:</strong> Tuesday ${tueVotes} · Wednesday ${wedVotes}${
+             wedVotes > tueVotes ? ' (Wednesday leading)' : tueVotes > wedVotes ? ' (Tuesday leading)' : ' (tied)'
+           }
+         </div>`
+      : '';
+
+  const primaryDaysHtml = ['Tuesday', 'Wednesday']
+    .map((day) => {
+      const iso = dayDates[day];
+      const isPast = iso < todayIso;
+      const isSelected = state.changeNightDay === day;
+      const isCurrent = currentDay === day;
+      const voteCnt = day === 'Tuesday' ? tueVotes : wedVotes;
+      const subBits = [
+        fmtShortDate(iso),
+        isActiveWeek && nightVotes.length > 0 ? `${voteCnt} ${voteCnt === 1 ? 'vote' : 'votes'}` : '',
+        isCurrent && !isNightOpen ? 'Current' : '',
+      ].filter(Boolean);
+      return `
+        <button
+          type="button"
+          class="day-toggle-btn ${isSelected ? 'active' : ''}"
+          data-action="pick-night-day"
+          data-day="${day}"
+          ${isPast ? 'disabled title="Date already passed" style="opacity:0.45;cursor:not-allowed;"' : ''}
+        >
+          <div>${day}</div>
+          <div style="font-size:11px;font-weight:500;color:var(--muted);margin-top:2px;">${esc(subBits.join(' · '))}</div>
+        </button>
+      `;
+    })
+    .join('');
+
+  const otherDays = ['Monday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+  const otherDaysHtml = otherDays
+    .map((day) => {
+      const iso = dayDates[day];
+      const isPast = iso < todayIso;
+      const isSelected = state.changeNightDay === day;
+      return `
+        <button
+          type="button"
+          class="btn btn-sm ${isSelected ? 'btn-primary' : 'btn-outline'}"
+          data-action="pick-night-day"
+          data-day="${day}"
+          ${isPast ? 'disabled title="Date already passed" style="opacity:0.45;cursor:not-allowed;"' : ''}
+        >${day.slice(0, 3)} · ${fmtShortDate(iso)}</button>
+      `;
+    })
+    .join('');
+
+  openModal(`
+    <h2 class="hero-title" style="font-size:20px;margin-bottom:6px;">${isNightOpen ? 'Switch or Lock Night' : 'Change Dinner Night'}</h2>
+    <p class="hero-sub" style="margin-bottom:12px;">
+      ${isNightOpen ? 'Night poll is still open' : 'Night is currently set'} for <strong>${esc(target.day_of_week)}, ${fmtShortDate(target.dinner_date)}</strong> (${esc(target.host_label)}’s week · ${esc(fmtTime(target.start_time))}).
+      ${isNightOpen ? 'Setting the night locks the poll, updates Google Calendar, and notifies the crew.' : 'Updates reminders, Google Calendar, and notifies the crew.'}
+    </p>
+    ${voteHintHtml}
+    <div class="stack" style="gap:10px;">
+      <div>
+        <div style="font-size:12px;font-weight:700;color:var(--muted);margin-bottom:6px;">Main Man Night options</div>
+        <div class="day-toggle-group" style="margin-bottom:0;">${primaryDaysHtml}</div>
+      </div>
+      <div>
+        <div style="font-size:12px;font-weight:700;color:var(--muted);margin-bottom:6px;">Other night this week</div>
+        <div class="btn-row" style="gap:6px;">${otherDaysHtml}</div>
+      </div>
+      <div class="btn-row" style="justify-content:flex-end;margin-top:4px;">
+        <button class="btn btn-secondary btn-sm" data-action="close-modal">Cancel</button>
+        <button id="confirm-change-night-btn" class="btn btn-primary btn-sm" data-action="exec-change-night" data-dinner-id="${target.id}">${isNightOpen ? 'Set night &amp; notify' : 'Update night &amp; notify'}</button>
       </div>
     </div>
   `);
@@ -5254,7 +5395,7 @@ document.addEventListener('click', async (e) => {
       const dayWrap = document.getElementById('picker-day-wrap');
       if (dayWrap) dayWrap.style.display = state.pickerKeepNightVote ? 'none' : 'block';
     } else if (action === 'set-picker-day') {
-      state.pickerDay = actEl.dataset.day === 'Wednesday' ? 'Wednesday' : 'Tuesday';
+      state.pickerDay = normalizeWeekdayUi(actEl.dataset.day);
       document.querySelectorAll('#picker-day-group .day-toggle-btn').forEach((btn) => {
         btn.classList.toggle('active', btn.dataset.day === state.pickerDay);
       });
@@ -5500,6 +5641,47 @@ document.addEventListener('click', async (e) => {
       }
     } else if (action === 'open-pass-swap') {
       openPassSwapModal();
+    } else if (action === 'open-change-night') {
+      openChangeNightModal(Number(actEl.dataset.dinnerId));
+    } else if (action === 'pick-night-day') {
+      if (actEl.disabled) return;
+      state.changeNightDay = normalizeWeekdayUi(actEl.dataset.day);
+      document.querySelectorAll('.day-toggle-btn[data-action="pick-night-day"]').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.day === state.changeNightDay);
+      });
+      document.querySelectorAll('.btn[data-action="pick-night-day"]').forEach((btn) => {
+        const isSel = btn.dataset.day === state.changeNightDay;
+        btn.classList.toggle('btn-primary', isSel);
+        btn.classList.toggle('btn-outline', !isSel);
+      });
+    } else if (action === 'exec-change-night') {
+      const dinnerId = Number(actEl.dataset.dinnerId) || state.bootstrap?.thisWeek?.dinner?.id;
+      const dayOfWeek = state.changeNightDay;
+      if (!dayOfWeek) {
+        toast('Choose a night first');
+        return;
+      }
+      const prevLabel = actEl.textContent;
+      actEl.disabled = true;
+      actEl.textContent = 'Updating…';
+      try {
+        const res = await api('/api/week/night', {
+          method: 'POST',
+          body: JSON.stringify({ dinnerId, dayOfWeek }),
+        });
+        closeModal();
+        const updatedDate = res?.dinner?.dinner_date ? ` (${fmtShortDate(res.dinner.dinner_date)})` : '';
+        toast(
+          res.changed
+            ? `Night updated to ${dayOfWeek}${updatedDate} & crew notified`
+            : `Night stays ${dayOfWeek}${updatedDate}`,
+        );
+        await refreshBootstrap();
+      } catch (err) {
+        actEl.disabled = false;
+        actEl.textContent = prevLabel;
+        toast(err?.message || 'Could not update dinner night');
+      }
     } else if (action === 'open-change-time') {
       openChangeTimeModal(Number(actEl.dataset.dinnerId));
     } else if (action === 'pick-time-preset') {

@@ -81,6 +81,10 @@ const state = {
   photoUploadExtraDinners: [],
   lightboxConfirmDeleteId: null,
   lastBootstrapAt: 0,
+  rotationDraftOrder: null,
+  rotationDraftDirty: false,
+  rotationApplyUpcoming: true,
+  rotationSaving: false,
   theme: localStorage.getItem('mn_theme') || 'light',
   seasonTheme: normalizeSeasonThemePref(localStorage.getItem('mn_season_theme')),
   deferredInstallPrompt: null,
@@ -701,6 +705,7 @@ function syncUserHeader(user) {
 async function refreshBootstrap() {
   state.bootstrap = await api('/api/bootstrap');
   state.lastBootstrapAt = Date.now();
+  syncRotationDraftFromBootstrap(false);
   syncThemeChrome();
   const { user, stats } = state.bootstrap;
   const myLast = (state.bootstrap.lastDinnerRatings || []).find((r) => r.user_slug === user.slug);
@@ -755,11 +760,36 @@ function syncPlacesFilterToSelected() {
   }
 }
 
+function getRotationSlugsFromBootstrap() {
+  return (state.bootstrap?.users || []).filter((u) => u.is_rotation).map((u) => u.slug);
+}
+
+function computeRotationDirty(order) {
+  const baseline = getRotationSlugsFromBootstrap();
+  if (!Array.isArray(order) || order.length !== baseline.length) return true;
+  return order.some((slug, i) => slug !== baseline[i]);
+}
+
+function syncRotationDraftFromBootstrap(force = false) {
+  const baseline = getRotationSlugsFromBootstrap();
+  if (force || !state.rotationDraftDirty || !Array.isArray(state.rotationDraftOrder)) {
+    state.rotationDraftOrder = [...baseline];
+    state.rotationDraftDirty = false;
+  }
+}
+
 function setTab(tab) {
   state.tab = tab;
-  document.querySelectorAll('[data-tab]').forEach((btn) => {
+  document.querySelectorAll('.nav-btn[data-tab]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.tab === tab);
   });
+  document.querySelectorAll('.mob-btn[data-tab]').forEach((btn) => {
+    const mobTarget = tab === 'rotation' ? 'crew' : tab;
+    btn.classList.toggle('active', btn.dataset.tab === mobTarget);
+  });
+  if (tab === 'rotation') {
+    syncRotationDraftFromBootstrap(false);
+  }
   if (tab === 'places') {
     loadPlacesIfNeeded().then(() => {
       syncPlacesFilterToSelected();
@@ -1819,6 +1849,7 @@ function renderWeekView() {
           ${badge}
           <button class="link-btn" style="font-size:12px;" data-action="open-picker" data-dinner-id="${u.id}" data-day="${esc(u.day_of_week)}" data-host="${esc(u.host_label)}" data-date="${esc(u.dinner_date)}" data-night-open="${nightFlag}">Change</button>
           <button class="link-btn" style="font-size:12px;" data-action="open-poll-builder" data-dinner-id="${u.id}">Poll</button>
+          <button class="link-btn" style="font-size:12px;" data-action="open-pass-swap" data-dinner-id="${u.id}">Host</button>
           <button class="link-btn" style="font-size:12px;" data-action="open-change-night" data-dinner-id="${u.id}">Night</button>
           <button class="link-btn" style="font-size:12px;" data-action="open-change-time" data-dinner-id="${u.id}">Time</button>
           <button class="link-btn" style="font-size:12px;color:var(--muted);" data-action="open-cancel-night" data-dinner-id="${u.id}">Cancel</button>
@@ -1828,6 +1859,7 @@ function renderWeekView() {
           <span class="badge badge-red">🗳 Poll (${pollIds.length} spots)</span>
           <button class="link-btn" style="font-size:12px;" data-action="open-poll-builder" data-dinner-id="${u.id}">Edit poll</button>
           <button class="link-btn" style="font-size:12px;" data-action="open-picker" data-dinner-id="${u.id}" data-day="${esc(u.day_of_week)}" data-host="${esc(u.host_label)}" data-date="${esc(u.dinner_date)}" data-night-open="${nightFlag}">Pick</button>
+          <button class="link-btn" style="font-size:12px;" data-action="open-pass-swap" data-dinner-id="${u.id}">Host</button>
           <button class="link-btn" style="font-size:12px;" data-action="open-change-night" data-dinner-id="${u.id}">Night</button>
           <button class="link-btn" style="font-size:12px;" data-action="open-change-time" data-dinner-id="${u.id}">Time</button>
           <button class="link-btn" style="font-size:12px;color:var(--muted);" data-action="open-cancel-night" data-dinner-id="${u.id}">Cancel</button>
@@ -1837,6 +1869,7 @@ function renderWeekView() {
           <button class="btn btn-outline btn-sm" style="min-height:28px;padding:3px 10px;font-size:12px;" data-action="open-picker" data-dinner-id="${u.id}" data-day="${esc(u.day_of_week)}" data-host="${esc(u.host_label)}" data-date="${esc(u.dinner_date)}" data-night-open="${nightFlag}">Pick in advance</button>
           <button class="btn btn-lucky btn-sm" style="min-height:28px;padding:3px 10px;font-size:12px;" data-action="open-lucky" data-dinner-id="${u.id}" data-day="${esc(u.day_of_week)}" data-host="${esc(u.host_label)}" data-date="${esc(u.dinner_date)}" data-night-open="${nightFlag}">🎲 Lucky</button>
           <button class="btn btn-secondary btn-sm" style="min-height:28px;padding:3px 10px;font-size:12px;" data-action="open-poll-builder" data-dinner-id="${u.id}">Poll</button>
+          <button class="link-btn" style="font-size:12px;" data-action="open-pass-swap" data-dinner-id="${u.id}">Host</button>
           <button class="link-btn" style="font-size:12px;" data-action="open-change-night" data-dinner-id="${u.id}">Night</button>
           <button class="link-btn" style="font-size:12px;" data-action="open-change-time" data-dinner-id="${u.id}">Time</button>
           <button class="link-btn" style="font-size:12px;color:var(--muted);" data-action="open-cancel-night" data-dinner-id="${u.id}">Cancel</button>
@@ -1912,7 +1945,7 @@ function renderWeekView() {
         <section class="card">
           <div class="card-kicker">
             <span>Up next in rotation</span>
-            <button class="link-btn" data-action="goto-tab" data-target="crew">Rotation →</button>
+            <button class="link-btn" data-action="goto-tab" data-target="rotation">Manage rotation →</button>
           </div>
           <div class="list-clean">${upcomingRows}</div>
         </section>
@@ -2798,6 +2831,246 @@ function openBeerPhotoModal(beerId) {
   `);
 }
 
+function renderCrewSubnav(active) {
+  return `
+    <div class="crew-subnav" role="tablist" aria-label="Crew sections">
+      <button type="button" class="crew-subtab ${active === 'rotation' ? 'active' : ''}" data-action="goto-tab" data-target="rotation" role="tab" aria-selected="${active === 'rotation' ? 'true' : 'false'}">🔄 Rotation &amp; Schedule</button>
+      <button type="button" class="crew-subtab ${active === 'crew' ? 'active' : ''}" data-action="goto-tab" data-target="crew" role="tab" aria-selected="${active === 'crew' ? 'true' : 'false'}">👥 Crew &amp; Stats</button>
+    </div>
+  `;
+}
+
+function renderRotationView() {
+  syncRotationDraftFromBootstrap(false);
+  const b = state.bootstrap;
+  const users = b?.users || [];
+  const userMap = new Map(users.map((u) => [u.slug, u]));
+  const activeDinner = b?.thisWeek?.dinner || null;
+  const realDinners = [activeDinner, ...(b?.upcoming || [])].filter(Boolean);
+  const savedRot = users.filter((u) => u.is_rotation);
+
+  const projectedRows = [];
+  if (savedRot.length > 0 && realDinners.length < Math.min(8, Math.max(5, savedRot.length))) {
+    const recentSlugsDesc = realDinners
+      .filter((d) => d.status !== 'cancelled')
+      .map((d) => d.host_slug)
+      .reverse();
+    let lastDate = realDinners.length ? realDinners[realDinners.length - 1].dinner_date : getTodayCentralIso();
+    const targetDisplayCount = Math.min(8, Math.max(5, savedRot.length));
+    while (realDinners.length + projectedRows.length < targetDisplayCount) {
+      lastDate = shiftIsoDate(dateForWeekdayInIsoWeek(lastDate, 'Tuesday'), 7);
+      const win = new Set(recentSlugsDesc.slice(0, Math.max(0, savedRot.length - 1)).filter(Boolean));
+      const lastIdx = savedRot.findIndex((u) => u.slug === recentSlugsDesc[0]);
+      let nextU = savedRot[(lastIdx >= 0 ? lastIdx + 1 : 0) % savedRot.length];
+      for (let step = 1; step <= savedRot.length; step++) {
+        const cand = savedRot[(lastIdx >= 0 ? lastIdx + step : step - 1) % savedRot.length];
+        if (!win.has(cand.slug)) {
+          nextU = cand;
+          break;
+        }
+      }
+      recentSlugsDesc.unshift(nextU.slug);
+      projectedRows.push({
+        projected: true,
+        dinner_date: lastDate,
+        day_of_week: 'Tuesday',
+        start_time: '18:30',
+        host_slug: nextU.slug,
+        host_label: nextU.name,
+      });
+    }
+  }
+
+  const scheduleRowsHtml = [...realDinners, ...projectedRows]
+    .map((row, idx) => {
+      if (row.projected) {
+        return `
+          <div class="rot-schedule-row is-projected">
+            <div class="rot-schedule-main">
+              ${avatarHtml(row.host_slug, row.host_label)}
+              <div style="min-width:0;">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <span style="font-weight:650;font-size:14px;">${esc(row.host_label)}</span>
+                  <span class="badge badge-muted">Projected</span>
+                </div>
+                <div style="font-size:12px;color:var(--muted);">${esc(row.day_of_week)} · ${fmtShortDate(row.dinner_date)} · ${fmtTime(row.start_time)}</div>
+              </div>
+            </div>
+            <div class="rot-schedule-actions">
+              <span class="badge badge-muted">Auto-queued</span>
+            </div>
+          </div>
+        `;
+      }
+
+      const isCurrent = activeDinner && Number(row.id) === Number(activeDinner.id);
+      const weekLabel = isCurrent ? 'This week' : idx === 1 ? 'Next week' : `In ${idx} wks`;
+      const weekBadgeClass = isCurrent ? 'badge-red' : 'badge-muted';
+      const placeName = isCurrent ? b?.thisWeek?.place?.name : row.restaurant_name;
+      const pollIds = parsePollIds(row.noon_draw_ids);
+
+      let statusBadge = '<span class="badge badge-muted">Open</span>';
+      let actionBtn = `<button type="button" class="btn btn-sm btn-outline" data-action="open-pass-swap" data-dinner-id="${row.id}">Change host</button>`;
+
+      if (row.status === 'cancelled') {
+        statusBadge = `<span class="badge badge-red"${row.cancel_reason ? ` title="${esc(row.cancel_reason)}"` : ''}>✕ Cancelled</span>`;
+        actionBtn = `<button type="button" class="btn btn-sm btn-outline" data-action="restore-night" data-dinner-id="${row.id}">Restore</button>`;
+      } else if (placeName) {
+        statusBadge = `<span class="badge badge-ok">📍 ${esc(placeName)}</span>`;
+      } else if (pollIds.length >= 2) {
+        statusBadge = `<span class="badge badge-muted">🗳 Poll</span>`;
+      }
+
+      return `
+        <div class="rot-schedule-row">
+          <div class="rot-schedule-main">
+            ${avatarHtml(row.host_slug, row.host_label)}
+            <div style="min-width:0;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span style="font-weight:650;font-size:14px;">${esc(row.host_label)}</span>
+                <span class="badge ${weekBadgeClass}">${weekLabel}</span>
+              </div>
+              <div style="font-size:12px;color:var(--muted);">${esc(row.day_of_week)} · ${fmtShortDate(row.dinner_date)} · ${fmtTime(row.start_time)}</div>
+            </div>
+          </div>
+          <div class="rot-schedule-actions">
+            ${statusBadge}
+            ${actionBtn}
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  const draftOrder = Array.isArray(state.rotationDraftOrder) ? state.rotationDraftOrder : getRotationSlugsFromBootstrap();
+  const draftSet = new Set(draftOrder);
+
+  const editorRowsHtml = draftOrder
+    .map((slug, idx) => {
+      const u = userMap.get(slug);
+      if (!u) return '';
+      const isCurrentHost = activeDinner?.host_slug === u.slug;
+      return `
+        <div class="rot-order-row">
+          <div class="rot-order-member">
+            <span class="tabular" style="width:18px;font-weight:700;color:var(--muted);">${idx + 1}</span>
+            ${avatarHtml(u.slug, u.name)}
+            <span style="font-weight:650;">${esc(u.name)}</span>
+            ${isCurrentHost ? '<span class="badge badge-red">This week</span>' : ''}
+          </div>
+          <div class="rot-order-controls">
+            <button type="button" class="rot-order-btn" data-action="rot-move-up" data-slug="${esc(u.slug)}" title="Move up" aria-label="Move ${esc(u.name)} up" ${idx === 0 || state.rotationSaving ? 'disabled' : ''}>↑</button>
+            <button type="button" class="rot-order-btn" data-action="rot-move-down" data-slug="${esc(u.slug)}" title="Move down" aria-label="Move ${esc(u.name)} down" ${idx === draftOrder.length - 1 || state.rotationSaving ? 'disabled' : ''}>↓</button>
+            <button type="button" class="btn btn-sm btn-secondary" data-action="rot-toggle-member" data-slug="${esc(u.slug)}" ${draftOrder.length <= 1 || state.rotationSaving ? 'disabled' : ''}>Remove</button>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  const benchUsers = users.filter((u) => u.is_active !== 0 && !draftSet.has(u.slug));
+  const benchHtml = benchUsers.length
+    ? `
+      <div class="rot-bench-section">
+        <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;color:var(--muted);margin-bottom:6px;">Not in rotation</div>
+        <div class="list-clean">
+          ${benchUsers
+            .map(
+              (u) => `
+            <div class="rot-order-row">
+              <div class="rot-order-member">
+                ${avatarHtml(u.slug, u.name)}
+                <span style="font-weight:600;">${esc(u.name)}</span>
+              </div>
+              <button type="button" class="btn btn-sm btn-outline" data-action="rot-toggle-member" data-slug="${esc(u.slug)}" ${state.rotationSaving ? 'disabled' : ''}>+ Add</button>
+            </div>
+          `,
+            )
+            .join('')}
+        </div>
+      </div>
+    `
+    : '';
+
+  const overrides = b?.recentRotationOverrides || [];
+  const overridesHtml = overrides.length
+    ? `
+      <section class="card">
+        <div class="card-kicker">
+          <span>Recent rotation changes</span>
+          <span>Last ${overrides.length}</span>
+        </div>
+        <div class="list-clean">
+          ${overrides
+            .map((item) => {
+              const fromLabel = item.from_name || item.from_slug;
+              const toLabel = item.to_name || item.to_slug;
+              const actorLabel = item.actor_name || item.actor_slug;
+              const verb =
+                item.action === 'swap'
+                  ? `swapped with ${toLabel}`
+                  : item.action === 'assign'
+                    ? `reassigned to ${toLabel}`
+                    : `passed to ${toLabel}`;
+              return `
+                <div class="rot-audit-item">
+                  <div style="min-width:0;">
+                    <div><strong>${esc(fromLabel)}</strong> ${esc(verb)}</div>
+                    <div style="font-size:11.5px;color:var(--muted);">by ${esc(actorLabel)}</div>
+                  </div>
+                  ${item.dinner_date ? `<span class="badge badge-muted">${fmtShortDate(item.dinner_date)}</span>` : ''}
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+      </section>
+    `
+    : '';
+
+  return `
+    ${renderCrewSubnav('rotation')}
+    <div class="crew-grid">
+      <div class="stack">
+        <section class="card">
+          <div class="card-kicker">
+            <span>Upcoming host schedule</span>
+            <span>${realDinners.length} scheduled</span>
+          </div>
+          <div class="list-clean">${scheduleRowsHtml || '<div style="font-size:13px;color:var(--muted);padding:8px 0;">No upcoming weeks scheduled.</div>'}</div>
+          <div style="font-size:12px;color:var(--muted);margin-top:10px;">
+            Cancelling a night moves all upcoming turns forward 1 week so nobody loses their pick.
+          </div>
+        </section>
+        ${overridesHtml}
+      </div>
+      <div class="stack">
+        <section class="card">
+          <div class="card-kicker">
+            <span>Base rotation order</span>
+            <span>${draftOrder.length} ${draftOrder.length === 1 ? 'host' : 'hosts'}</span>
+          </div>
+          <p class="hero-sub" style="margin-bottom:10px;font-size:13px;">
+            Reorder who picks next or add/remove crew members from the weekly queue.
+          </p>
+          <div class="list-clean">${editorRowsHtml}</div>
+          ${benchHtml}
+          <label class="rot-apply-check">
+            <input id="rot-apply-upcoming" type="checkbox" ${state.rotationApplyUpcoming ? 'checked' : ''} ${state.rotationSaving ? 'disabled' : ''} />
+            <span>Apply new order to upcoming open weeks (keeps already-picked places intact)</span>
+          </label>
+          <div class="rot-save-bar">
+            ${state.rotationDraftDirty ? `<button type="button" class="btn btn-secondary btn-sm" data-action="reset-rotation-draft" ${state.rotationSaving ? 'disabled' : ''}>Reset</button>` : ''}
+            <button type="button" class="btn btn-primary btn-sm" data-action="save-rotation-order" ${!state.rotationDraftDirty || state.rotationSaving ? 'disabled' : ''}>
+              ${state.rotationSaving ? 'Saving…' : state.rotationDraftDirty ? 'Save rotation' : 'Saved'}
+            </button>
+          </div>
+        </section>
+      </div>
+    </div>
+  `;
+}
+
 function renderCrewView() {
   const b = state.bootstrap;
   const hostStats = b.hostStats || [];
@@ -2971,6 +3244,7 @@ function renderCrewView() {
     : 76;
 
   return `
+    ${renderCrewSubnav('crew')}
     <div class="crew-crowns-grid">
       <section class="crown-card king">
         <div class="card-kicker" style="margin-bottom:0;">
@@ -2990,7 +3264,7 @@ function renderCrewView() {
     <div class="crew-grid">
       <div class="stack">
         <section class="card">
-          <div class="card-kicker"><span>Rotation order</span><button class="link-btn" data-action="open-pass-swap">Pass / Swap →</button></div>
+          <div class="card-kicker"><span>Rotation order</span><button class="link-btn" data-action="goto-tab" data-target="rotation">Edit rotation →</button></div>
           <div class="list-clean">${rotHtml}</div>
         </section>
         <section class="card">
@@ -3206,6 +3480,8 @@ function render() {
         }
       }
     }
+  } else if (state.tab === 'rotation') {
+    main.innerHTML = renderRotationView();
   } else if (state.tab === 'crew') {
     main.innerHTML = renderCrewView();
   } else if (state.tab === 'beers') {
@@ -3241,7 +3517,7 @@ function showWalkthrough(step = 0) {
     },
     {
       title: 'The rotation',
-      body: `<p class="hero-sub">Turns rotate through <strong>Chuck → Jacob → Eric → Tyler → Heath</strong>. Busy this week? Pass or swap your week anytime in <strong>Crew</strong> without messing up the order.</p>`,
+      body: `<p class="hero-sub">Turns rotate through <strong>${esc((b.users || []).filter((u) => u.is_rotation).map((u) => u.name).join(' → ') || 'Chuck → Jacob → Eric → Tyler → Heath')}</strong>. Busy a week or want to change the lineup? Reorder, pass, or swap turns anytime in <strong>Rotation</strong>.</p>`,
     },
     {
       title: 'Install app & turn on alerts',
@@ -4120,20 +4396,71 @@ function openCancelNightModal(dinnerId) {
   `);
 }
 
-function openPassSwapModal() {
-  const d = state.bootstrap?.thisWeek?.dinner;
-  const crew = (state.bootstrap?.users || []).filter((u) => u.is_rotation && u.slug !== d?.host_slug);
+function openPassSwapModal(dinnerId) {
+  const b = state.bootstrap;
+  const allRows = [b?.thisWeek?.dinner, ...(b?.upcoming || [])].filter(Boolean);
+  const d = (dinnerId ? allRows.find((r) => Number(r.id) === Number(dinnerId)) : null) || b?.thisWeek?.dinner;
+  if (!d) return;
+
+  const rotUsers = (b?.users || []).filter((u) => u.is_rotation);
+  const activeCrew = (b?.users || []).filter((u) => u.is_active !== 0 && u.slug !== d.host_slug);
+
+  const curIdx = rotUsers.findIndex((u) => u.slug === d.host_slug);
+  const nextRotUser = rotUsers.length > 1 ? rotUsers[(curIdx >= 0 ? curIdx + 1 : 0) % rotUsers.length] : null;
+
+  const otherWeekBySlug = new Map();
+  for (const w of allRows) {
+    if (Number(w.id) === Number(d.id) || w.status === 'cancelled') continue;
+    if (!w.host_slug || w.host_slug === d.host_slug) continue;
+    if (!otherWeekBySlug.has(w.host_slug)) {
+      otherWeekBySlug.set(w.host_slug, w);
+    }
+  }
+
+  const swapButtons = [];
+  const coveredSwapSlugs = new Set();
+  for (const [slug, w] of otherWeekBySlug.entries()) {
+    coveredSwapSlugs.add(slug);
+    swapButtons.push(
+      `<button type="button" class="btn btn-sm btn-secondary" data-action="exec-rotation" data-dinner-id="${d.id}" data-rot="swap" data-target="${esc(slug)}" data-target-dinner-id="${w.id}">Swap w/ ${esc(w.host_label)} (${fmtShortDate(w.dinner_date)})</button>`,
+    );
+  }
+  for (const u of rotUsers) {
+    if (u.slug === d.host_slug || coveredSwapSlugs.has(u.slug)) continue;
+    swapButtons.push(
+      `<button type="button" class="btn btn-sm btn-secondary" data-action="exec-rotation" data-dinner-id="${d.id}" data-rot="swap" data-target="${esc(u.slug)}">Swap w/ ${esc(u.name)}</button>`,
+    );
+  }
+
   openModal(`
-    <h2 class="hero-title" style="font-size:20px;margin-bottom:6px;">Pass or swap turn</h2>
-    <p class="hero-sub" style="margin-bottom:14px;">Current host for ${fmtShortDate(d?.dinner_date)} is <strong>${esc(d?.host_label)}</strong>.</p>
-    <div class="stack" style="gap:10px;">
-      <button class="btn btn-outline" data-action="exec-rotation" data-rot="pass">Pass to next person in order</button>
-      <div style="font-size:12px;font-weight:700;color:var(--muted);margin-top:6px;">Or swap turns with:</div>
-      <div class="btn-row">
-        ${crew.map((u) => `<button class="btn btn-sm btn-secondary" data-action="exec-rotation" data-rot="swap" data-target="${esc(u.slug)}">Swap w/ ${esc(u.name)}</button>`).join('')}
-      </div>
-      <div style="text-align:right;margin-top:8px;">
-        <button class="btn btn-secondary btn-sm" data-action="close-modal">Cancel</button>
+    <h2 class="hero-title" style="font-size:20px;margin-bottom:6px;">Change host · ${fmtShortDate(d.dinner_date)}</h2>
+    <p class="hero-sub" style="margin-bottom:14px;">Current host for <strong>${esc(d.day_of_week)}, ${fmtShortDate(d.dinner_date)}</strong> is <strong>${esc(d.host_label)}</strong>.</p>
+    <div class="stack" style="gap:12px;">
+      ${
+        nextRotUser
+          ? `<button type="button" class="btn btn-outline" data-action="exec-rotation" data-dinner-id="${d.id}" data-rot="pass">Pass to next in order (${esc(nextRotUser.name)})</button>`
+          : ''
+      }
+      ${
+        swapButtons.length
+          ? `<div>
+               <div style="font-size:12px;font-weight:700;color:var(--muted);margin-bottom:6px;">Swap turns with another week:</div>
+               <div class="btn-row">${swapButtons.join('')}</div>
+             </div>`
+          : ''
+      }
+      ${
+        activeCrew.length
+          ? `<div>
+               <div style="font-size:12px;font-weight:700;color:var(--muted);margin-bottom:6px;">Or assign host directly (this week only):</div>
+               <div class="btn-row">
+                 ${activeCrew.map((u) => `<button type="button" class="btn btn-sm btn-outline" data-action="exec-rotation" data-dinner-id="${d.id}" data-rot="assign" data-target="${esc(u.slug)}">${esc(u.name)}</button>`).join('')}
+               </div>
+             </div>`
+          : ''
+      }
+      <div style="text-align:right;margin-top:4px;">
+        <button type="button" class="btn btn-secondary btn-sm" data-action="close-modal">Cancel</button>
       </div>
     </div>
   `);
@@ -5640,7 +5967,8 @@ document.addEventListener('click', async (e) => {
         toast(state.pickerKeepNightVote ? `Added & set ${created.place.name}` : `Added & locked ${created.place.name}`);
       }
     } else if (action === 'open-pass-swap') {
-      openPassSwapModal();
+      const dinnerId = Number(actEl.dataset.dinnerId) || state.bootstrap?.thisWeek?.dinner?.id;
+      openPassSwapModal(dinnerId);
     } else if (action === 'open-change-night') {
       openChangeNightModal(Number(actEl.dataset.dinnerId));
     } else if (action === 'pick-night-day') {
@@ -5745,17 +6073,90 @@ document.addEventListener('click', async (e) => {
       toast('Night restored & crew notified');
       await refreshBootstrap();
     } else if (action === 'exec-rotation') {
-      await api('/api/week/rotation', {
-        method: 'POST',
-        body: JSON.stringify({
-          dinnerId: state.bootstrap.thisWeek.dinner.id,
-          action: actEl.dataset.rot,
-          targetSlug: actEl.dataset.target || undefined,
-        }),
+      const rotButtons = Array.from(document.querySelectorAll('[data-action="exec-rotation"]'));
+      rotButtons.forEach((btn) => {
+        btn.disabled = true;
       });
-      closeModal();
-      toast('Rotation updated');
-      await refreshBootstrap();
+      try {
+        const dinnerId = Number(actEl.dataset.dinnerId) || state.bootstrap?.thisWeek?.dinner?.id;
+        const targetDinnerId = actEl.dataset.targetDinnerId ? Number(actEl.dataset.targetDinnerId) : undefined;
+        const res = await api('/api/week/rotation', {
+          method: 'POST',
+          body: JSON.stringify({
+            dinnerId,
+            action: actEl.dataset.rot,
+            targetSlug: actEl.dataset.target || undefined,
+            targetDinnerId,
+          }),
+        });
+        closeModal();
+        const newHost = res?.dinner?.host_label;
+        toast(newHost ? `Host updated to ${newHost}` : 'Rotation updated');
+        await refreshBootstrap();
+      } catch (err) {
+        rotButtons.forEach((btn) => {
+          btn.disabled = false;
+        });
+        toast(err?.message || 'Could not update rotation');
+      }
+    } else if (action === 'rot-move-up' || action === 'rot-move-down') {
+      syncRotationDraftFromBootstrap(false);
+      const slug = actEl.dataset.slug;
+      const order = [...(state.rotationDraftOrder || [])];
+      const idx = order.indexOf(slug);
+      const nextIdx = action === 'rot-move-up' ? idx - 1 : idx + 1;
+      if (idx >= 0 && nextIdx >= 0 && nextIdx < order.length) {
+        [order[idx], order[nextIdx]] = [order[nextIdx], order[idx]];
+        state.rotationDraftOrder = order;
+        state.rotationDraftDirty = computeRotationDirty(order);
+        render();
+      }
+    } else if (action === 'rot-toggle-member') {
+      syncRotationDraftFromBootstrap(false);
+      const slug = actEl.dataset.slug;
+      const order = [...(state.rotationDraftOrder || [])];
+      const idx = order.indexOf(slug);
+      if (idx >= 0) {
+        if (order.length <= 1) {
+          toast('At least one host must remain in the rotation');
+          return;
+        }
+        order.splice(idx, 1);
+      } else if (slug) {
+        order.push(slug);
+      }
+      state.rotationDraftOrder = order;
+      state.rotationDraftDirty = computeRotationDirty(order);
+      render();
+    } else if (action === 'reset-rotation-draft') {
+      syncRotationDraftFromBootstrap(true);
+      render();
+    } else if (action === 'save-rotation-order') {
+      syncRotationDraftFromBootstrap(false);
+      const order = state.rotationDraftOrder || [];
+      if (order.length === 0) {
+        toast('Select at least one host');
+        return;
+      }
+      state.rotationSaving = true;
+      render();
+      try {
+        await api('/api/rotation/order', {
+          method: 'POST',
+          body: JSON.stringify({
+            order,
+            applyToUpcoming: state.rotationApplyUpcoming,
+          }),
+        });
+        state.rotationDraftDirty = false;
+        state.rotationSaving = false;
+        toast('Rotation order saved');
+        await refreshBootstrap();
+      } catch (err) {
+        state.rotationSaving = false;
+        render();
+        toast(err?.message || 'Could not save rotation order');
+      }
     } else if (action === 'filter-host') {
       state.historyHost = actEl.dataset.host;
       loadHistory(false);
@@ -6120,6 +6521,8 @@ document.addEventListener('change', async (e) => {
       if (extraEl) extraEl.classList.add('hidden');
       toast(err.message || 'Could not process image');
     }
+  } else if (e.target.id === 'rot-apply-upcoming') {
+    state.rotationApplyUpcoming = e.target.checked;
   } else if (e.target.dataset.pref) {
     const key = e.target.dataset.pref;
     await api('/api/user/prefs', { method: 'PATCH', body: JSON.stringify({ [key]: e.target.checked }) });

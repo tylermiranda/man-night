@@ -10,8 +10,8 @@ import { buildDirectionsUrl, formatCalendarSummary } from '../src/gcal';
 import worker from '../src/index';
 import * as pushModule from '../src/push';
 import { createVapidAuthHeader, encryptWebPushPayload } from '../src/push';
-import type { Env, RestaurantRow } from '../src/types';
-import { addDaysToIsoDate, castNightVote, castRsvp, drawFourRandomPlaces, drawLuckyPlaces, ensureNextScheduledDinner, formatShortDate, isFutureDinner, lockNight } from '../src/workflow';
+import type { Env, RestaurantRow, UserRow } from '../src/types';
+import { addDaysToIsoDate, castNightVote, castRsvp, drawFourRandomPlaces, drawLuckyPlaces, ensureNextScheduledDinner, formatShortDate, isFutureDinner, lockNight, pickNextRotationHost } from '../src/workflow';
 import { createTestD1 } from './d1-shim';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -38,6 +38,7 @@ const migration0019Sql = readFileSync(resolve(rootDir, 'migrations/0019_dinner_c
 const migration0020Sql = readFileSync(resolve(rootDir, 'migrations/0020_restaurant_directory_sync.sql'), 'utf8');
 const migration0021Sql = readFileSync(resolve(rootDir, 'migrations/0021_eb_reviews.sql'), 'utf8');
 const migration0022Sql = readFileSync(resolve(rootDir, 'migrations/0022_rsvp_reminders_and_comment_replies.sql'), 'utf8');
+const migration0023Sql = readFileSync(resolve(rootDir, 'migrations/0023_rotation_management.sql'), 'utf8');
 
 function makeEnv(db: D1Database, overrides: Partial<Env> = {}): Env {
   return {
@@ -88,6 +89,7 @@ describe('Man Night PWA Worker & Seed', () => {
     await db.exec(migration0020Sql);
     await db.exec(migration0021Sql);
     await db.exec(migration0022Sql);
+    await db.exec(migration0023Sql);
     env = makeEnv(db);
   });
 
@@ -1877,9 +1879,10 @@ describe('Man Night PWA Worker & Seed', () => {
   it('tracks What’s New releases, crew idea/bug credits, per-user seen state, and UI wiring (issue #11)', async () => {
     // 1. Changelog integrity
     const seenIds = new Set<string>();
-    expect(WHATS_NEW_RELEASES.length).toBeGreaterThanOrEqual(26);
-    expect(WHATS_NEW_RELEASES[0].id).toBe('2026-12-15-change-night');
-    expect(WHATS_NEW_RELEASES[0].issueNumber).toBe(31);
+    expect(WHATS_NEW_RELEASES.length).toBeGreaterThanOrEqual(27);
+    expect(WHATS_NEW_RELEASES[0].id).toBe('2026-12-15-rotation-manager');
+    expect(WHATS_NEW_RELEASES[0].issueNumber).toBe(32);
+    expect(WHATS_NEW_RELEASES.some((e) => e.id === '2026-12-15-change-night' && e.issueNumber === 31)).toBe(true);
     expect(WHATS_NEW_RELEASES.some((e) => e.id === '2026-12-14-user-avatar-loading-placeholder' && e.issueNumber === 30)).toBe(true);
     expect(WHATS_NEW_RELEASES.some((e) => e.id === '2026-12-05-mobile-history-places-layout' && e.issueNumber === 29)).toBe(true);
     expect(WHATS_NEW_RELEASES.some((e) => e.id === '2026-11-24-comment-replies' && e.issueNumber === 28)).toBe(true);
@@ -5161,6 +5164,256 @@ describe('Man Night PWA Worker & Seed', () => {
     expect(appJs).toContain('Switch / lock Wednesday');
 
     const swJs = readFileSync(resolve(rootDir, 'public/sw.js'), 'utf8');
-    expect(swJs).toContain("const CACHE_NAME = 'man-night-shell-v33';");
+    expect(swJs).toMatch(/const CACHE_NAME = 'man-night-shell-v\d+';/);
+  });
+
+  it('supports Issue #32: preserves swapped host on cancel, prevents self-swaps, supports week assign/swap, and manages base rotation order', async () => {
+    vi.spyOn(pushModule, 'sendWebPushToSubscribers').mockResolvedValue({ sent: 5, failed: 0, removed: 0 });
+
+    const gcalEvents: Record<string, { id: string; summary: string; start: { dateTime: string }; end: { dateTime: string }; location?: string }> = {};
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === 'https://oauth2.googleapis.com/token') {
+        return new Response(JSON.stringify({ access_token: 'mock-gcal-token-32', expires_in: 3600 }), { status: 200 });
+      }
+      if (url.includes('/events/')) {
+        const eventId = decodeURIComponent(url.split('/events/')[1].split('?')[0]);
+        if ((init?.method || 'GET').toUpperCase() === 'PATCH') {
+          const patch = JSON.parse(String(init?.body || '{}'));
+          gcalEvents[eventId] = { ...(gcalEvents[eventId] || { id: eventId, start: { dateTime: '' }, end: { dateTime: '' } }), ...patch };
+          return new Response(JSON.stringify(gcalEvents[eventId]), { status: 200 });
+        }
+        return new Response(JSON.stringify(gcalEvents[eventId] || { id: eventId, summary: 'Man Night', start: { dateTime: '' }, end: { dateTime: '' } }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ items: [] }), { status: 200 });
+    });
+
+    const gcalEnv = makeEnv(env.DB, {
+      GCAL_SERVICE_ACCOUNT_EMAIL: 'sa@example.iam.gserviceaccount.com',
+      GCAL_PRIVATE_KEY: generateKeyPairSync('rsa', { modulusLength: 2048 })
+        .privateKey.export({ type: 'pkcs8', format: 'pem' })
+        .toString(),
+    });
+
+    // 1. Exact Dec 8 regression scenario:
+    // Seed starts with W47=eric, W48=tyler, W49=heath. Swap W47 (eric) <-> W48 (tyler) => tyler, eric, heath.
+    const bootInit = (await (await worker.fetch(makeReq('/api/bootstrap'), gcalEnv)).json()) as {
+      thisWeek: { dinner: { id: number; host_slug: string } };
+      upcoming: Array<{ id: number; host_slug: string; dinner_date: string }>;
+    };
+    const w1Id = bootInit.thisWeek.dinner.id;
+    const w2Id = bootInit.upcoming[0].id;
+    const w3Id = bootInit.upcoming[1].id;
+
+    const swapInitRes = await worker.fetch(
+      makeReq('/api/week/rotation', 'POST', { dinnerId: w1Id, action: 'swap', targetDinnerId: w2Id }),
+      gcalEnv,
+    );
+    expect(swapInitRes.status).toBe(200);
+
+    // Cancel W47 (currently tyler): W48 must become tyler, W49 must become eric, and spillover W50 must be heath (NOT dropped!)
+    const cancelRes = await worker.fetch(
+      makeReq('/api/week/cancel', 'POST', { dinnerId: w1Id, reason: 'Cancel regression check' }),
+      gcalEnv,
+    );
+    expect(cancelRes.status).toBe(200);
+
+    const bootAfterCancel = (await (await worker.fetch(makeReq('/api/bootstrap'), gcalEnv)).json()) as {
+      upcoming: Array<{ id: number; week_key: string; host_slug: string }>;
+    };
+    expect(bootAfterCancel.upcoming[0].host_slug).toBe('tyler');
+    expect(bootAfterCancel.upcoming[1].host_slug).toBe('eric');
+    expect(bootAfterCancel.upcoming[2].host_slug).toBe('heath');
+    expect(bootAfterCancel.upcoming[3].host_slug).toBe('chuck');
+    expect(bootAfterCancel.upcoming[4].host_slug).toBe('jacob');
+
+    // Calling ensureNextScheduledDinner afterwards preserves the full horizon cleanly (no duplicate)
+    await ensureNextScheduledDinner(gcalEnv.DB);
+    const bootAfterNext = (await (await worker.fetch(makeReq('/api/bootstrap'), gcalEnv)).json()) as {
+      upcoming: Array<{ id: number; week_key: string; host_slug: string }>;
+    };
+    expect(bootAfterNext.upcoming[3].host_slug).toBe('chuck');
+    expect(bootAfterNext.upcoming[4].host_slug).toBe('jacob');
+
+    // Restoring W47 shifts hosts back cleanly (W47=tyler, W48=eric, W49=heath, W50=chuck, W51=jacob)
+    const restoreRes = await worker.fetch(makeReq('/api/week/restore', 'POST', { dinnerId: w1Id }), gcalEnv);
+    expect(restoreRes.status).toBe(200);
+    const bootRestored = (await (await worker.fetch(makeReq('/api/bootstrap'), gcalEnv)).json()) as {
+      thisWeek: { dinner: { host_slug: string } };
+      upcoming: Array<{ id: number; host_slug: string }>;
+    };
+    expect(bootRestored.thisWeek.dinner.host_slug).toBe('tyler');
+    expect(bootRestored.upcoming[0].host_slug).toBe('eric');
+    expect(bootRestored.upcoming[1].host_slug).toBe('heath');
+    expect(bootRestored.upcoming[2].host_slug).toBe('chuck');
+    expect(bootRestored.upcoming[3].host_slug).toBe('jacob');
+
+    // 2. pickNextRotationHost avoids repeating a recently swapped host at the tail
+    const rotUsers = (
+      await gcalEnv.DB.prepare('SELECT * FROM users WHERE is_rotation = 1 ORDER BY rotation_order ASC').all<UserRow>()
+    ).results ?? [];
+    const nextAfterTailSwap = pickNextRotationHost(rotUsers, ['chuck', 'jacob', 'heath', 'tyler', 'eric']);
+    expect(nextAfterTailSwap.slug).toBe('eric');
+
+    // 3. Rejects self-swap, self-pass, invalid/completed/cancelled weeks, and unknown targets
+    const selfSwapRes = await worker.fetch(
+      makeReq('/api/week/rotation', 'POST', { dinnerId: w1Id, action: 'swap', targetSlug: 'tyler' }),
+      gcalEnv,
+    );
+    expect(selfSwapRes.status).toBe(400);
+
+    const sameDinnerSwapRes = await worker.fetch(
+      makeReq('/api/week/rotation', 'POST', { dinnerId: w1Id, action: 'swap', targetDinnerId: w1Id }),
+      gcalEnv,
+    );
+    expect(sameDinnerSwapRes.status).toBe(400);
+
+    const selfPassRes = await worker.fetch(
+      makeReq('/api/week/rotation', 'POST', { dinnerId: w1Id, action: 'pass', targetSlug: 'tyler' }),
+      gcalEnv,
+    );
+    expect(selfPassRes.status).toBe(400);
+
+    const histDinner = await gcalEnv.DB.prepare("SELECT id FROM dinners WHERE status = 'completed' LIMIT 1").first<{ id: number }>();
+    const histRotRes = await worker.fetch(
+      makeReq('/api/week/rotation', 'POST', { dinnerId: histDinner!.id, action: 'pass' }),
+      gcalEnv,
+    );
+    expect(histRotRes.status).toBe(400);
+
+    // 4. Direct assign (including non-rotation active crew member Dan, rejecting inactive Don) & audit log in bootstrap
+    const assignDanRes = await worker.fetch(
+      makeReq('/api/week/rotation', 'POST', { dinnerId: w3Id, action: 'assign', targetSlug: 'dan' }),
+      gcalEnv,
+    );
+    expect(assignDanRes.status).toBe(200);
+    const assignDanBody = (await assignDanRes.json()) as { dinner: { host_slug: string }; changed: boolean };
+    expect(assignDanBody.changed).toBe(true);
+    expect(assignDanBody.dinner.host_slug).toBe('dan');
+
+    const assignDonRes = await worker.fetch(
+      makeReq('/api/week/rotation', 'POST', { dinnerId: w3Id, action: 'assign', targetSlug: 'don' }),
+      gcalEnv,
+    );
+    expect(assignDonRes.status).toBe(400);
+
+    const bootWithAudit = (await (await worker.fetch(makeReq('/api/bootstrap'), gcalEnv)).json()) as {
+      recentRotationOverrides: Array<{ action: string; to_slug: string; dinner_id: number }>;
+    };
+    expect(bootWithAudit.recentRotationOverrides.some((r) => r.dinner_id === w3Id && r.action === 'assign' && r.to_slug === 'dan')).toBe(true);
+
+    // Swap two upcoming weeks via explicit targetDinnerId + GCal update on both
+    await gcalEnv.DB.prepare("UPDATE dinners SET gcal_event_id = 'ev_w2' WHERE id = ?").bind(w2Id).run();
+    await gcalEnv.DB.prepare("UPDATE dinners SET gcal_event_id = 'ev_w3' WHERE id = ?").bind(w3Id).run();
+    gcalEvents.ev_w2 = { id: 'ev_w2', summary: "Man Night @ Eric's", start: { dateTime: '2026-11-24T18:30:00' }, end: { dateTime: '2026-11-24T20:30:00' } };
+    gcalEvents.ev_w3 = { id: 'ev_w3', summary: "Man Night @ Dan's", start: { dateTime: '2026-12-01T18:30:00' }, end: { dateTime: '2026-12-01T20:30:00' } };
+
+    const swapUpcomingRes = await worker.fetch(
+      makeReq('/api/week/rotation', 'POST', { dinnerId: w2Id, action: 'swap', targetDinnerId: w3Id }),
+      gcalEnv,
+    );
+    expect(swapUpcomingRes.status).toBe(200);
+    const swapUpcomingBody = (await swapUpcomingRes.json()) as {
+      dinner: { host_slug: string };
+      swappedDinner: { host_slug: string } | null;
+    };
+    expect(swapUpcomingBody.dinner.host_slug).toBe('dan');
+    expect(swapUpcomingBody.swappedDinner?.host_slug).toBe('eric');
+    expect(gcalEvents.ev_w2.summary).toBe("Man Night @ Dan's");
+    expect(gcalEvents.ev_w3.summary).toBe("Man Night @ Eric's. Dinner @ Deano's");
+
+    // 5. Base rotation order API validation & applyToUpcoming behavior (preserving picked upcoming spots)
+    const emptyOrderRes = await worker.fetch(makeReq('/api/rotation/order', 'POST', { order: [] }), gcalEnv);
+    expect(emptyOrderRes.status).toBe(400);
+
+    const dupOrderRes = await worker.fetch(makeReq('/api/rotation/order', 'POST', { order: ['chuck', 'chuck'] }), gcalEnv);
+    expect(dupOrderRes.status).toBe(400);
+
+    const inactiveOrderRes = await worker.fetch(makeReq('/api/rotation/order', 'POST', { order: ['chuck', 'don'] }), gcalEnv);
+    expect(inactiveOrderRes.status).toBe(400);
+
+    // Pick a place on w2Id so w2Id is committed (must keep host 'dan'), while unpicked w3Id+ follow the new order
+    const openPlace = await gcalEnv.DB.prepare('SELECT id FROM restaurants WHERE is_closed = 0 LIMIT 1').first<{ id: number }>();
+    await worker.fetch(
+      makeReq('/api/week/pick-place', 'POST', { dinnerId: w2Id, restaurantId: openPlace!.id, keepNightVote: true }),
+      gcalEnv,
+    );
+
+    const newOrder = ['heath', 'dan', 'chuck', 'jacob', 'eric', 'tyler'];
+    const reorderRes = await worker.fetch(
+      makeReq('/api/rotation/order', 'POST', { order: newOrder, applyToUpcoming: true }),
+      gcalEnv,
+    );
+    expect(reorderRes.status).toBe(200);
+    const reorderBody = (await reorderRes.json()) as {
+      ok: boolean;
+      rotation: Array<{ slug: string; rotation_order: number }>;
+    };
+    expect(reorderBody.rotation.map((u) => u.slug)).toEqual(newOrder);
+
+    const bootAfterReorder = (await (await worker.fetch(makeReq('/api/bootstrap'), gcalEnv)).json()) as {
+      thisWeek: { dinner: { id: number; host_slug: string } };
+      upcoming: Array<{ id: number; host_slug: string }>;
+      users: Array<{ slug: string; is_rotation: number; rotation_order: number | null }>;
+    };
+    expect(bootAfterReorder.users.filter((u) => u.is_rotation === 1).map((u) => u.slug)).toEqual(newOrder);
+    expect(bootAfterReorder.thisWeek.dinner.host_slug).toBe('tyler');
+    // w2Id (pick-place) kept 'dan' and w3Id (seed Deano's) kept 'eric'; unpicked W50+ follow newOrder without repeating
+    expect(bootAfterReorder.upcoming[0].id).toBe(w2Id);
+    expect(bootAfterReorder.upcoming[0].host_slug).toBe('dan');
+    expect(bootAfterReorder.upcoming[1].id).toBe(w3Id);
+    expect(bootAfterReorder.upcoming[1].host_slug).toBe('eric');
+    expect(bootAfterReorder.upcoming[2].host_slug).toBe('heath');
+    expect(bootAfterReorder.upcoming[3].host_slug).toBe('chuck');
+    expect(bootAfterReorder.upcoming[4].host_slug).toBe('jacob');
+
+    // applyToUpcoming: false updates user rotation order without rewriting scheduled upcoming rows
+    const reorderNoApplyRes = await worker.fetch(
+      makeReq('/api/rotation/order', 'POST', { order: ['chuck', 'jacob', 'eric', 'tyler', 'heath'], applyToUpcoming: false }),
+      gcalEnv,
+    );
+    expect(reorderNoApplyRes.status).toBe(200);
+    const bootAfterNoApply = (await (await worker.fetch(makeReq('/api/bootstrap'), gcalEnv)).json()) as {
+      upcoming: Array<{ id: number; host_slug: string }>;
+      users: Array<{ slug: string; is_rotation: number }>;
+    };
+    expect(bootAfterNoApply.users.filter((u) => u.is_rotation === 1).map((u) => u.slug)).toEqual(['chuck', 'jacob', 'eric', 'tyler', 'heath']);
+    expect(bootAfterNoApply.upcoming[2].host_slug).toBe('heath');
+
+    // 6. Verify 0023 migration repair statement updates unpicked 2026-W53 Jacob -> Eric while ignoring picked rows
+    await gcalEnv.DB.prepare(
+      `INSERT INTO dinners (week_key, dinner_date, start_time, day_of_week, host_slug, host_label, raw_summary, status, chosen_via, is_historical)
+       VALUES ('2026-W53', '2026-12-29', '18:30', 'Tuesday', 'jacob', 'Jacob', 'Man Night @ Jacob''s', 'scheduled', 'pending', 0)`,
+    ).run();
+    const repairSql = migration0023Sql.slice(migration0023Sql.indexOf('UPDATE dinners'));
+    await gcalEnv.DB.exec(repairSql);
+    const repairedW53 = await gcalEnv.DB.prepare("SELECT host_slug, host_label, raw_summary FROM dinners WHERE week_key = '2026-W53'")
+      .first<{ host_slug: string; host_label: string; raw_summary: string }>();
+    expect(repairedW53).toEqual({
+      host_slug: 'eric',
+      host_label: 'Eric',
+      raw_summary: "Man Night @ Eric's",
+    });
+
+    // 7. Changelog, UI wiring, and CACHE_NAME checks
+    const entry32 = WHATS_NEW_RELEASES.find((e) => e.issueNumber === 32);
+    expect(entry32).toMatchObject({
+      id: '2026-12-15-rotation-manager',
+      creditSlug: 'tyler',
+      creditRole: 'idea',
+    });
+
+    const indexHtml = readFileSync(resolve(rootDir, 'public/index.html'), 'utf8');
+    expect(indexHtml).toContain('data-tab="rotation"');
+
+    const appJs = readFileSync(resolve(rootDir, 'public/app.js'), 'utf8');
+    expect(appJs).toContain('renderRotationView');
+    expect(appJs).toContain('/api/rotation/order');
+    expect(appJs).toContain('rot-move-up');
+    expect(appJs).toContain('rot-toggle-member');
+    expect(appJs).toContain('save-rotation-order');
+
+    const swJs = readFileSync(resolve(rootDir, 'public/sw.js'), 'utf8');
+    expect(swJs).toContain("const CACHE_NAME = 'man-night-shell-v34';");
   });
 });

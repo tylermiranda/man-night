@@ -26,6 +26,7 @@ import type {
   RestaurantRow,
   RestaurantSyncPayload,
   RestaurantSyncRunRow,
+  RotationOverrideViewRow,
   SelloutLogRow,
   SelloutStatRow,
   TrackableDinnerRow,
@@ -1186,28 +1187,59 @@ export async function completeDinner(db: D1Database, dinnerId: number): Promise<
   }
 }
 
+export function pickNextRotationHost(
+  rotation: UserRow[],
+  recentHostSlugsDesc: Array<string | null | undefined>,
+): UserRow {
+  if (rotation.length === 0) {
+    throw new Error('At least one crew member must be in the rotation');
+  }
+  if (rotation.length === 1) {
+    return rotation[0];
+  }
+  const recentWindow = new Set(
+    recentHostSlugsDesc.slice(0, rotation.length - 1).filter((s): s is string => Boolean(s)),
+  );
+  const lastIdx = rotation.findIndex((u) => u.slug === recentHostSlugsDesc[0]);
+  for (let step = 1; step <= rotation.length; step++) {
+    const idx = (lastIdx >= 0 ? lastIdx + step : step - 1) % rotation.length;
+    const cand = rotation[idx];
+    if (!recentWindow.has(cand.slug)) {
+      return cand;
+    }
+  }
+  return rotation[(lastIdx >= 0 ? lastIdx + 1 : 0) % rotation.length];
+}
+
 export async function ensureNextScheduledDinner(db: D1Database): Promise<void> {
   const latestDateRow = await db
     .prepare('SELECT dinner_date FROM dinners ORDER BY dinner_date DESC LIMIT 1')
     .first<{ dinner_date: string }>();
-  const latestHostRow = await db
-    .prepare("SELECT host_slug FROM dinners WHERE status != 'cancelled' ORDER BY dinner_date DESC LIMIT 1")
-    .first<{ host_slug: string | null }>();
   const activeRot = await db
-    .prepare('SELECT * FROM users WHERE is_rotation = 1 ORDER BY rotation_order ASC')
+    .prepare('SELECT * FROM users WHERE is_rotation = 1 ORDER BY rotation_order ASC, id ASC')
     .all<UserRow>();
   const rotation = activeRot.results ?? [];
   if (!latestDateRow || rotation.length === 0) return;
 
+  const targetScheduled = Math.max(3, rotation.length);
   const upcomingCountRow = await db
     .prepare("SELECT COUNT(*) AS cnt FROM dinners WHERE is_historical = 0 AND status NOT IN ('completed', 'cancelled')")
     .first<{ cnt: number }>();
-  if (Number(upcomingCountRow?.cnt ?? 0) >= 3) return;
+  if (Number(upcomingCountRow?.cnt ?? 0) >= targetScheduled) return;
+
+  const recentHostRows = (
+    await db
+      .prepare("SELECT host_slug FROM dinners WHERE status != 'cancelled' ORDER BY dinner_date DESC LIMIT ?")
+      .bind(Math.max(1, rotation.length))
+      .all<{ host_slug: string | null }>()
+  ).results ?? [];
 
   const latestTuesday = getDateForWeekdayInIsoWeek(latestDateRow.dinner_date, 'Tuesday');
   const nextDate = addDaysToIsoDate(latestTuesday, 7);
-  const lastIdx = rotation.findIndex((u) => u.slug === latestHostRow?.host_slug);
-  const nextHost = rotation[(lastIdx >= 0 ? lastIdx + 1 : 0) % rotation.length];
+  const nextHost = pickNextRotationHost(
+    rotation,
+    recentHostRows.map((r) => r.host_slug),
+  );
 
   await db
     .prepare(
@@ -1217,6 +1249,22 @@ export async function ensureNextScheduledDinner(db: D1Database): Promise<void> {
     )
     .bind(isoWeekKey(nextDate), nextDate, nextHost.slug, nextHost.name, `Man Night @ ${nextHost.name}'s`)
     .run();
+}
+
+export async function ensureRotationHorizon(db: D1Database, minScheduled?: number): Promise<void> {
+  const rotCountRow = await db
+    .prepare('SELECT COUNT(*) AS cnt FROM users WHERE is_rotation = 1')
+    .first<{ cnt: number }>();
+  const rotLen = Number(rotCountRow?.cnt ?? 0);
+  if (rotLen <= 0) return;
+  const target = Math.min(12, Math.max(minScheduled ?? 3, rotLen));
+  for (let i = 0; i < target; i++) {
+    const countRow = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM dinners WHERE is_historical = 0 AND status NOT IN ('completed', 'cancelled')")
+      .first<{ cnt: number }>();
+    if (Number(countRow?.cnt ?? 0) >= target) break;
+    await ensureNextScheduledDinner(db);
+  }
 }
 
 const RESTORABLE_STATUSES = new Set<DinnerStatus>([
@@ -1259,9 +1307,6 @@ export async function cancelNight(
 
   const cleanReason = typeof reason === 'string' ? reason.trim().slice(0, 200) : '';
 
-  // Ensure at least one future dinner exists to receive the deferred host turn
-  await ensureNextScheduledDinner(env.DB);
-
   const futureDinners =
     (
       await env.DB.prepare(
@@ -1274,6 +1319,10 @@ export async function cancelNight(
         .bind(dinner.dinner_date)
         .all<DinnerRow>()
     ).results ?? [];
+
+  const latestDateRow = await env.DB.prepare('SELECT dinner_date FROM dinners ORDER BY dinner_date DESC LIMIT 1')
+    .first<{ dinner_date: string }>();
+  const bumpedHost = futureDinners.length > 0 ? futureDinners[futureDinners.length - 1] : dinner;
 
   await env.DB.prepare(
     `UPDATE dinners
@@ -1294,6 +1343,25 @@ export async function cancelNight(
     const target = futureDinners[i];
     const source = i === 0 ? dinner : futureDinners[i - 1];
     await updateDinnerHost(env.DB, target, source.host_slug, source.host_label);
+  }
+
+  // Materialize a spillover week for the host bumped off the end so nobody gets dropped
+  if (latestDateRow?.dinner_date && bumpedHost?.host_label) {
+    const latestTuesday = getDateForWeekdayInIsoWeek(latestDateRow.dinner_date, 'Tuesday');
+    const spilloverDate = addDaysToIsoDate(latestTuesday, 7);
+    await env.DB.prepare(
+      `INSERT OR IGNORE INTO dinners
+       (week_key, dinner_date, start_time, day_of_week, host_slug, host_label, raw_summary, status, chosen_via, is_historical)
+       VALUES (?, ?, '18:30', 'Tuesday', ?, ?, ?, 'scheduled', 'pending', 0)`,
+    )
+      .bind(
+        isoWeekKey(spilloverDate),
+        spilloverDate,
+        bumpedHost.host_slug,
+        bumpedHost.host_label,
+        `Man Night @ ${bumpedHost.host_label}'s`,
+      )
+      .run();
   }
 
   await ensureNextScheduledDinner(env.DB);
@@ -1366,8 +1434,21 @@ export async function restoreNight(
     ).results ?? [];
 
   const rotUsers =
-    (await env.DB.prepare('SELECT * FROM users WHERE is_rotation = 1 ORDER BY rotation_order ASC').all<UserRow>())
+    (await env.DB.prepare('SELECT * FROM users WHERE is_rotation = 1 ORDER BY rotation_order ASC, id ASC').all<UserRow>())
       .results ?? [];
+
+  const priorHosts =
+    rotUsers.length > 0
+      ? ((
+          await env.DB.prepare(
+            `SELECT host_slug FROM dinners
+             WHERE status != 'cancelled' AND dinner_date < ?
+             ORDER BY dinner_date DESC LIMIT ?`,
+          )
+            .bind(dinner.dinner_date, Math.max(1, rotUsers.length))
+            .all<{ host_slug: string | null }>()
+        ).results ?? [])
+      : [];
 
   // Shift future hosts back 1 week so the restored dinner takes its original slot
   for (let i = 0; i < futureDinners.length; i++) {
@@ -1376,8 +1457,15 @@ export async function restoreNight(
       const nextSource = futureDinners[i + 1];
       await updateDinnerHost(env.DB, target, nextSource.host_slug, nextSource.host_label);
     } else if (rotUsers.length > 0) {
-      const idx = rotUsers.findIndex((u) => u.slug === target.host_slug);
-      const nextUser = rotUsers[(idx >= 0 ? idx + 1 : 0) % rotUsers.length];
+      const shiftedFutureHostsDesc = [
+        ...futureDinners
+          .slice(1)
+          .map((f) => f.host_slug)
+          .reverse(),
+        dinner.host_slug,
+        ...priorHosts.map((r) => r.host_slug),
+      ];
+      const nextUser = pickNextRotationHost(rotUsers, shiftedFutureHostsDesc);
       await updateDinnerHost(env.DB, target, nextUser.slug, nextUser.name);
     }
   }
@@ -2103,58 +2191,179 @@ export async function setDinnerMealPrice(
 export async function applyRotationOverride(
   db: D1Database,
   dinnerId: number,
-  action: 'pass' | 'swap',
+  action: 'pass' | 'swap' | 'assign',
   targetSlug: string | null,
   actorSlug: string,
   env?: Env,
-): Promise<DinnerRow> {
+  targetDinnerId?: number | null,
+): Promise<{ dinner: DinnerRow; swappedDinner?: DinnerRow | null; changed: boolean }> {
   const dinner = await db.prepare('SELECT * FROM dinners WHERE id = ?').bind(dinnerId).first<DinnerRow>();
   if (!dinner) throw new Error('Dinner not found');
+  if (dinner.is_historical === 1) throw new Error('Historical dinners cannot be changed');
+  if (dinner.status === 'completed') throw new Error('Completed dinner cannot be changed');
   if (dinner.status === 'cancelled') throw new Error('This night has been cancelled');
 
-  const rotUsers = (
-    await db.prepare('SELECT * FROM users WHERE is_rotation = 1 ORDER BY rotation_order ASC').all<UserRow>()
-  ).results ?? [];
+  const rotUsers =
+    (await db.prepare('SELECT * FROM users WHERE is_rotation = 1 ORDER BY rotation_order ASC, id ASC').all<UserRow>())
+      .results ?? [];
+  const activeUsers =
+    (
+      await db
+        .prepare(
+          `SELECT * FROM users
+           WHERE email NOT LIKE '%@history.local'
+           ORDER BY COALESCE(rotation_order, 99), id`,
+        )
+        .all<UserRow>()
+    ).results ?? [];
 
   const fromSlug = dinner.host_slug || actorSlug;
-  let toUser = targetSlug ? rotUsers.find((u) => u.slug === targetSlug) : undefined;
-  if (!toUser) {
-    const idx = rotUsers.findIndex((u) => u.slug === fromSlug);
-    toUser = rotUsers[(idx >= 0 ? idx + 1 : 0) % rotUsers.length];
-  }
+  const cleanTargetSlug = targetSlug ? targetSlug.trim().toLowerCase() : null;
+  const activeMap = new Map(activeUsers.map((u) => [u.slug, u]));
+  const idsToSync: number[] = [];
+  let swappedDinnerId: number | null = null;
 
-  let swappedFutureId: number | null = null;
-  if (action === 'swap') {
-    const futureTarget = await db
+  if (action === 'assign') {
+    if (!cleanTargetSlug) throw new Error('Choose a crew member to assign');
+    const toUser = activeMap.get(cleanTargetSlug);
+    if (!toUser) throw new Error('Crew member not found or inactive');
+    if (toUser.slug === dinner.host_slug) {
+      return { dinner, swappedDinner: null, changed: false };
+    }
+
+    await updateDinnerHost(db, dinner, toUser.slug, toUser.name);
+    await db
       .prepare(
-        `SELECT * FROM dinners
-         WHERE is_historical = 0 AND status = 'scheduled' AND dinner_date > ? AND host_slug = ?
-         ORDER BY dinner_date ASC LIMIT 1`,
+        'INSERT INTO rotation_overrides (dinner_id, action, from_slug, to_slug, actor_slug) VALUES (?, ?, ?, ?, ?)',
       )
-      .bind(dinner.dinner_date, toUser.slug)
-      .first<DinnerRow>();
+      .bind(dinner.id, 'assign', fromSlug, toUser.slug, actorSlug)
+      .run();
+    idsToSync.push(dinner.id);
+  } else if (action === 'pass') {
+    if (rotUsers.length < 2) {
+      throw new Error('At least 2 members must be in the rotation to pass a turn');
+    }
+    let toUser = cleanTargetSlug ? rotUsers.find((u) => u.slug === cleanTargetSlug) : undefined;
+    if (cleanTargetSlug && !toUser) {
+      throw new Error('Target host is not in the active rotation');
+    }
+    if (!toUser) {
+      const idx = rotUsers.findIndex((u) => u.slug === fromSlug);
+      toUser = rotUsers[(idx >= 0 ? idx + 1 : 0) % rotUsers.length];
+    }
+    if (toUser.slug === dinner.host_slug) {
+      throw new Error('Cannot pass turn to the current host');
+    }
 
-    if (futureTarget) {
-      const fromUser = rotUsers.find((u) => u.slug === fromSlug);
-      await updateDinnerHost(db, futureTarget, fromSlug, fromUser?.name ?? dinner.host_label);
-      swappedFutureId = futureTarget.id;
+    await updateDinnerHost(db, dinner, toUser.slug, toUser.name);
+    await db
+      .prepare(
+        'INSERT INTO rotation_overrides (dinner_id, action, from_slug, to_slug, actor_slug) VALUES (?, ?, ?, ?, ?)',
+      )
+      .bind(dinner.id, 'pass', fromSlug, toUser.slug, actorSlug)
+      .run();
+    idsToSync.push(dinner.id);
+  } else {
+    // action === 'swap'
+    if (targetDinnerId !== undefined && targetDinnerId !== null) {
+      if (!Number.isInteger(targetDinnerId) || targetDinnerId <= 0 || targetDinnerId === dinner.id) {
+        throw new Error('Choose a different week to swap with');
+      }
+      const targetDinner = await db.prepare('SELECT * FROM dinners WHERE id = ?').bind(targetDinnerId).first<DinnerRow>();
+      if (!targetDinner) throw new Error('Target week not found');
+      if (targetDinner.is_historical === 1) throw new Error('Historical dinners cannot be swapped');
+      if (targetDinner.status === 'completed') throw new Error('Completed dinners cannot be swapped');
+      if (targetDinner.status === 'cancelled') throw new Error('Cancelled weeks cannot be swapped');
+      if (targetDinner.host_slug && targetDinner.host_slug === dinner.host_slug) {
+        throw new Error('Both weeks already have the same host');
+      }
+
+      const dinnerUser = dinner.host_slug ? activeMap.get(dinner.host_slug) : undefined;
+      const targetUser = targetDinner.host_slug ? activeMap.get(targetDinner.host_slug) : undefined;
+      const targetHostSlug = targetUser?.slug ?? targetDinner.host_slug;
+      const targetHostLabel = targetUser?.name ?? targetDinner.host_label;
+      const sourceHostSlug = dinnerUser?.slug ?? dinner.host_slug;
+      const sourceHostLabel = dinnerUser?.name ?? dinner.host_label;
+
+      await updateDinnerHost(db, targetDinner, sourceHostSlug, sourceHostLabel);
+      await updateDinnerHost(db, dinner, targetHostSlug, targetHostLabel);
+      await db
+        .prepare(
+          'INSERT INTO rotation_overrides (dinner_id, action, from_slug, to_slug, actor_slug) VALUES (?, ?, ?, ?, ?)',
+        )
+        .bind(dinner.id, 'swap', fromSlug, targetHostSlug || '', actorSlug)
+        .run();
+
+      swappedDinnerId = targetDinner.id;
+      idsToSync.push(dinner.id, targetDinner.id);
+    } else {
+      if (!cleanTargetSlug) throw new Error('Choose a host or week to swap with');
+      if (cleanTargetSlug === dinner.host_slug) {
+        throw new Error('Cannot swap a host with themselves');
+      }
+      const toUser = rotUsers.find((u) => u.slug === cleanTargetSlug);
+      if (!toUser) throw new Error('Target host is not in the active rotation');
+
+      await ensureRotationHorizon(db);
+
+      let futureTarget = await db
+        .prepare(
+          `SELECT * FROM dinners
+           WHERE is_historical = 0
+             AND status NOT IN ('completed', 'cancelled')
+             AND dinner_date > ?
+             AND host_slug = ?
+           ORDER BY dinner_date ASC LIMIT 1`,
+        )
+        .bind(dinner.dinner_date, toUser.slug)
+        .first<DinnerRow>();
+
+      if (!futureTarget) {
+        futureTarget = await db
+          .prepare(
+            `SELECT * FROM dinners
+             WHERE is_historical = 0
+               AND status NOT IN ('completed', 'cancelled')
+               AND id != ?
+               AND host_slug = ?
+             ORDER BY dinner_date ASC LIMIT 1`,
+          )
+          .bind(dinner.id, toUser.slug)
+          .first<DinnerRow>();
+      }
+
+      if (futureTarget) {
+        const fromUser = activeMap.get(fromSlug);
+        await updateDinnerHost(db, futureTarget, fromSlug, fromUser?.name ?? dinner.host_label);
+        swappedDinnerId = futureTarget.id;
+      }
+
+      await updateDinnerHost(db, dinner, toUser.slug, toUser.name);
+      await db
+        .prepare(
+          'INSERT INTO rotation_overrides (dinner_id, action, from_slug, to_slug, actor_slug) VALUES (?, ?, ?, ?, ?)',
+        )
+        .bind(dinner.id, 'swap', fromSlug, toUser.slug, actorSlug)
+        .run();
+
+      idsToSync.push(dinner.id);
+      if (swappedDinnerId) idsToSync.push(swappedDinnerId);
     }
   }
 
-  await updateDinnerHost(db, dinner, toUser.slug, toUser.name);
-
-  await db
-    .prepare(
-      'INSERT INTO rotation_overrides (dinner_id, action, from_slug, to_slug, actor_slug) VALUES (?, ?, ?, ?, ?)',
-    )
-    .bind(dinner.id, action, fromSlug, toUser.slug, actorSlug)
-    .run();
-
   const updated = (await db.prepare('SELECT * FROM dinners WHERE id = ?').bind(dinner.id).first<DinnerRow>())!;
+  const swappedDinner = swappedDinnerId
+    ? await db.prepare('SELECT * FROM dinners WHERE id = ?').bind(swappedDinnerId).first<DinnerRow>()
+    : null;
 
   if (env) {
-    for (const idToSync of swappedFutureId ? [dinner.id, swappedFutureId] : [dinner.id]) {
-      const row = idToSync === dinner.id ? updated : await db.prepare('SELECT * FROM dinners WHERE id = ?').bind(idToSync).first<DinnerRow>();
+    for (const idToSync of idsToSync) {
+      const row =
+        idToSync === dinner.id
+          ? updated
+          : idToSync === swappedDinnerId && swappedDinner
+            ? swappedDinner
+            : await db.prepare('SELECT * FROM dinners WHERE id = ?').bind(idToSync).first<DinnerRow>();
       if (!row) continue;
       const place = row.restaurant_id
         ? await db.prepare('SELECT * FROM restaurants WHERE id = ?').bind(row.restaurant_id).first<RestaurantRow>()
@@ -2163,7 +2372,135 @@ export async function applyRotationOverride(
     }
   }
 
-  return updated;
+  return { dinner: updated, swappedDinner, changed: true };
+}
+
+export async function updateRotationOrder(
+  env: Env,
+  orderInput: unknown,
+  applyToUpcoming = true,
+): Promise<{
+  rotation: UserRow[];
+  users: UserRow[];
+  updatedDinnerIds: number[];
+}> {
+  if (!Array.isArray(orderInput) || orderInput.length === 0) {
+    throw new Error('At least one crew member must be in the rotation');
+  }
+
+  const normalizedOrder: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of orderInput) {
+    if (typeof raw !== 'string') {
+      throw new Error('Invalid crew member slug in rotation order');
+    }
+    const slug = raw.trim().toLowerCase();
+    if (!slug) {
+      throw new Error('Invalid crew member slug in rotation order');
+    }
+    if (seen.has(slug)) {
+      throw new Error('Duplicate crew members in rotation order');
+    }
+    seen.add(slug);
+    normalizedOrder.push(slug);
+  }
+
+  const activeUsers =
+    (
+      await env.DB.prepare(
+        `SELECT * FROM users
+         WHERE email NOT LIKE '%@history.local'
+         ORDER BY COALESCE(rotation_order, 99), id`,
+      ).all<UserRow>()
+    ).results ?? [];
+  const activeMap = new Map(activeUsers.map((u) => [u.slug, u]));
+
+  for (const slug of normalizedOrder) {
+    if (!activeMap.has(slug)) {
+      throw new Error(`Unknown or inactive crew member: ${slug}`);
+    }
+  }
+
+  await env.DB.prepare("UPDATE users SET is_rotation = 0, rotation_order = NULL WHERE email NOT LIKE '%@history.local'").run();
+  for (let i = 0; i < normalizedOrder.length; i++) {
+    await env.DB.prepare('UPDATE users SET is_rotation = 1, rotation_order = ? WHERE slug = ?')
+      .bind(i + 1, normalizedOrder[i])
+      .run();
+  }
+
+  const rotation =
+    (await env.DB.prepare('SELECT * FROM users WHERE is_rotation = 1 ORDER BY rotation_order ASC, id ASC').all<UserRow>())
+      .results ?? [];
+
+  const updatedDinnerIds: number[] = [];
+  if (applyToUpcoming) {
+    const active = await getActiveDinner(env.DB);
+    if (active) {
+      const upcomingDinners =
+        (
+          await env.DB.prepare(
+            `SELECT * FROM dinners
+             WHERE is_historical = 0
+               AND status NOT IN ('completed', 'cancelled')
+               AND dinner_date > ?
+             ORDER BY dinner_date ASC`,
+          )
+            .bind(active.dinner_date)
+            .all<DinnerRow>()
+        ).results ?? [];
+
+      const priorHostRows =
+        (
+          await env.DB.prepare(
+            `SELECT host_slug FROM dinners
+             WHERE status != 'cancelled' AND dinner_date <= ?
+             ORDER BY dinner_date DESC
+             LIMIT ?`,
+          )
+            .bind(active.dinner_date, Math.max(5, rotation.length))
+            .all<{ host_slug: string | null }>()
+        ).results ?? [];
+
+      const recentHostsDesc: Array<string | null | undefined> = priorHostRows.map((r) => r.host_slug);
+
+      for (const d of upcomingDinners) {
+        const isCommitted =
+          d.status !== 'scheduled' ||
+          d.restaurant_id !== null ||
+          Boolean(d.noon_draw_ids) ||
+          Boolean(d.night_locked_at);
+        if (isCommitted) {
+          recentHostsDesc.unshift(d.host_slug);
+          continue;
+        }
+        const nextHost = pickNextRotationHost(rotation, recentHostsDesc);
+        if (d.host_slug !== nextHost.slug || d.host_label !== nextHost.name) {
+          await updateDinnerHost(env.DB, d, nextHost.slug, nextHost.name);
+          updatedDinnerIds.push(d.id);
+          if (d.gcal_event_id) {
+            const refreshed = await env.DB.prepare('SELECT * FROM dinners WHERE id = ?').bind(d.id).first<DinnerRow>();
+            if (refreshed) {
+              await syncCalendarAndPersistEventId(env, refreshed, null, { createIfMissing: false });
+            }
+          }
+        }
+        recentHostsDesc.unshift(nextHost.slug);
+      }
+    }
+    await ensureRotationHorizon(env.DB);
+  }
+
+  const users =
+    (
+      await env.DB.prepare(
+        `SELECT id, slug, name, avatar_class, initials, is_rotation, rotation_order,
+                CASE WHEN email NOT LIKE '%@history.local' THEN 1 ELSE 0 END AS is_active
+         FROM users
+         ORDER BY COALESCE(rotation_order, 99), id`,
+      ).all<UserRow>()
+    ).results ?? [];
+
+  return { rotation, users, updatedDinnerIds };
 }
 
 export async function createRestaurant(
@@ -4189,10 +4526,27 @@ export async function getBootstrapPayload(env: Env, currentUser: UserRow) {
        FROM dinners d
        LEFT JOIN restaurants r ON r.id = d.restaurant_id
        WHERE d.is_historical = 0 AND d.id != COALESCE(?, -1) AND d.dinner_date >= COALESCE(?, '2026-01-01')
-       ORDER BY d.dinner_date ASC LIMIT 5`,
+       ORDER BY d.dinner_date ASC LIMIT 8`,
     )
       .bind(active?.id ?? null, active?.dinner_date ?? null)
       .all()
+  ).results ?? [];
+
+  const recentRotationOverrides = (
+    await env.DB.prepare(
+      `SELECT ro.id, ro.dinner_id, d.dinner_date, ro.action,
+              ro.from_slug, uf.name AS from_name,
+              ro.to_slug, ut.name AS to_name,
+              ro.actor_slug, ua.name AS actor_name,
+              ro.created_at
+       FROM rotation_overrides ro
+       LEFT JOIN dinners d ON d.id = ro.dinner_id
+       LEFT JOIN users uf ON uf.slug = ro.from_slug
+       LEFT JOIN users ut ON ut.slug = ro.to_slug
+       LEFT JOIN users ua ON ua.slug = ro.actor_slug
+       ORDER BY ro.created_at DESC, ro.id DESC
+       LIMIT 8`,
+    ).all<RotationOverrideViewRow>()
   ).results ?? [];
 
   const recentDinners = (
@@ -4446,6 +4800,7 @@ export async function getBootstrapPayload(env: Env, currentUser: UserRow) {
         }
       : null,
     upcoming,
+    recentRotationOverrides,
     recentDinners,
     lastDinnerRatings,
     lastDinnerPhotos,

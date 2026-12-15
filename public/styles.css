@@ -3352,3 +3352,186 @@ html[data-theme="dark"] .eb-review-link {
   white-space: nowrap;
   max-width: 220px;
 }
+
+/* Rotation & Crew Sub-nav + Editor */
+.crew-subnav {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surf);
+  margin-bottom: 16px;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.crew-subtab {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  padding: 7px 14px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s, color 0.15s, box-shadow 0.15s;
+}
+
+.crew-subtab:hover {
+  color: var(--ink);
+}
+
+.crew-subtab.active {
+  background: var(--bg);
+  color: var(--ink);
+  box-shadow: 0 1px 2px rgba(24, 24, 27, 0.08);
+}
+
+.rot-schedule-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.rot-schedule-row:last-child {
+  border-bottom: 0;
+}
+
+.rot-schedule-row.is-projected {
+  opacity: 0.72;
+}
+
+.rot-schedule-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 180px;
+}
+
+.rot-schedule-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.rot-order-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.rot-order-row:last-child {
+  border-bottom: 0;
+}
+
+.rot-order-member {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.rot-order-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.rot-order-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.rot-order-btn:hover:not(:disabled) {
+  background: var(--surf);
+  border-color: var(--accent);
+}
+
+.rot-order-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.rot-bench-section {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--line);
+}
+
+.rot-apply-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surf);
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.rot-apply-check input {
+  margin-top: 2px;
+  accent-color: var(--accent);
+  flex-shrink: 0;
+}
+
+.rot-save-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.rot-audit-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+
+.rot-audit-item:last-child {
+  border-bottom: 0;
+}
+
+@media (max-width: 820px) {
+  .rot-schedule-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .rot-schedule-actions {
+    justify-content: flex-start;
+  }
+}

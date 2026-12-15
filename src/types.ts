@@ -412,3 +412,17 @@ export interface DinnerCommentViewRow {
   mentioned_slugs: string[];
   created_at: string;
 }
+
+export interface RotationOverrideViewRow {
+  id: number;
+  dinner_id: number;
+  dinner_date: string | null;
+  action: 'pass' | 'swap' | 'assign';
+  from_slug: string;
+  from_name: string | null;
+  to_slug: string;
+  to_name: string | null;
+  actor_slug: string;
+  actor_name: string | null;
+  created_at: string;
+}

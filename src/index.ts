@@ -48,6 +48,7 @@ import {
   updateBeer,
   updateDinnerNight,
   updateDinnerStartTime,
+  updateRotationOrder,
   uploadMealPhoto,
   type WeekdayName,
 } from './workflow';
@@ -100,6 +101,7 @@ function getFriendlyFeatureName(path: string, method: string): string {
   if (path === '/api/week/rsvp') return 'RSVP';
   if (path === '/api/week/time') return 'Change Dinner Time';
   if (path === '/api/week/night') return 'Change Dinner Night';
+  if (path === '/api/week/rotation' || path === '/api/rotation/order') return 'Manage Rotation';
   if (path === '/api/week/comment' || path === '/api/week/comments') return 'Night Comment';
   if (path === '/api/dinners' && method === 'GET') return 'View Dinners';
   if (path === '/api/places' && method === 'GET') return 'View Places';
@@ -1544,16 +1546,49 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
     }
 
     if (path === '/api/week/rotation' && method === 'POST') {
-      const body = await readJson<{ dinnerId?: number; action: 'pass' | 'swap'; targetSlug?: string }>(request);
-      if (body.action !== 'pass' && body.action !== 'swap') {
+      const body = await readJson<{
+        dinnerId?: number;
+        action: 'pass' | 'swap' | 'assign';
+        targetSlug?: string;
+        targetDinnerId?: number;
+      }>(request);
+      if (body.action !== 'pass' && body.action !== 'swap' && body.action !== 'assign') {
         return json({ error: 'Invalid rotation action' }, 400);
+      }
+      let targetDinnerId: number | null = null;
+      if (body.targetDinnerId !== undefined && body.targetDinnerId !== null) {
+        const parsed = Number(body.targetDinnerId);
+        if (!Number.isInteger(parsed) || parsed <= 0) {
+          return json({ error: 'Invalid targetDinnerId' }, 400);
+        }
+        targetDinnerId = parsed;
       }
       const dinner = body.dinnerId
         ? await env.DB.prepare('SELECT id FROM dinners WHERE id = ?').bind(body.dinnerId).first<{ id: number }>()
         : await getActiveDinner(env.DB);
       if (!dinner) return json({ error: 'No active dinner found' }, 404);
-      const updated = await applyRotationOverride(env.DB, dinner.id, body.action, body.targetSlug ?? null, user.slug, env);
-      return json({ ok: true, dinner: updated });
+      const res = await applyRotationOverride(
+        env.DB,
+        dinner.id,
+        body.action,
+        body.targetSlug ?? null,
+        user.slug,
+        env,
+        targetDinnerId,
+      );
+      return json({
+        ok: true,
+        dinner: res.dinner,
+        swappedDinner: res.swappedDinner ?? null,
+        changed: res.changed,
+      });
+    }
+
+    if (path === '/api/rotation/order' && method === 'POST') {
+      const body = await readJson<{ order?: unknown; applyToUpcoming?: unknown }>(request);
+      const applyToUpcoming = body.applyToUpcoming === undefined ? true : Boolean(body.applyToUpcoming);
+      const res = await updateRotationOrder(env, body.order, applyToUpcoming);
+      return json({ ok: true, ...res });
     }
 
     if (path === '/api/week/cancel' && method === 'POST') {

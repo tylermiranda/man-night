@@ -11,6 +11,18 @@ import type { WhatsNewEntry, WhatsNewPayload, WhatsNewViewEntry } from './types'
  */
 export const WHATS_NEW_RELEASES: readonly WhatsNewEntry[] = [
   {
+    id: '2026-12-15-rotation-manager',
+    date: '2026-12-15',
+    kind: 'feature',
+    title: '🔄 Rotation Schedule Page, Reorder Editor & Cancel-Shift Fix',
+    summary:
+      'Added a dedicated Rotation view to inspect upcoming weekly hosts alongside the base queue, reorder the rotation, add or remove active members, and swap or reassign any upcoming week’s host. Also fixed the cancelled-night rotation shift bug that dropped a host off the end of the schedule (and restored Dec 29 back to Eric).',
+    creditSlug: 'tyler',
+    creditName: 'Tyler',
+    creditRole: 'idea',
+    issueNumber: 32,
+  },
+  {
     id: '2026-12-15-change-night',
     date: '2026-12-15',
     kind: 'feature',

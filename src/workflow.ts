@@ -1993,6 +1993,7 @@ export async function addDinnerComment(
   comment: DinnerCommentViewRow;
   comments: DinnerCommentViewRow[];
   notifiedSlugs: string[];
+  notifiedEveryone: boolean;
   pushResult: { sent: number; failed: number; removed: number };
 }> {
   const cleanBody = String(rawBody || '').trim();
@@ -2017,25 +2018,38 @@ export async function addDinnerComment(
 
   let resolvedParentId: number | null = null;
   let replyTargetSlug: string | null = null;
+  let replyTargetName: string | null = null;
   if (parentCommentId !== undefined && parentCommentId !== null) {
     if (!Number.isInteger(parentCommentId) || parentCommentId <= 0) {
       throw new Error('Valid parentCommentId is required');
     }
     const parent = await env.DB.prepare(
-      'SELECT id, dinner_id, user_slug, parent_comment_id FROM dinner_comments WHERE id = ?',
+      `SELECT c.id, c.dinner_id, c.user_slug, u.name AS user_name, c.parent_comment_id
+       FROM dinner_comments c
+       LEFT JOIN users u ON u.slug = c.user_slug
+       WHERE c.id = ?`,
     )
       .bind(parentCommentId)
-      .first<{ id: number; dinner_id: number; user_slug: string; parent_comment_id: number | null }>();
+      .first<{
+        id: number;
+        dinner_id: number;
+        user_slug: string;
+        user_name: string | null;
+        parent_comment_id: number | null;
+      }>();
     if (!parent || Number(parent.dinner_id) !== dinnerId) {
       throw new Error('Parent comment not found');
     }
     // Keep threads 1 level deep so mobile conversations stay clean
     resolvedParentId = parent.parent_comment_id != null ? Number(parent.parent_comment_id) : Number(parent.id);
     replyTargetSlug = parent.user_slug;
+    replyTargetName = parent.user_name ?? null;
   }
 
   const crewUsers = (
-    await env.DB.prepare("SELECT slug, name FROM users WHERE email NOT LIKE '%@history.local'")
+    await env.DB.prepare(
+      "SELECT slug, name FROM users WHERE email NOT LIKE '%@history.local' ORDER BY COALESCE(rotation_order, 99), id",
+    )
       .all<{ slug: string; name: string }>()
   ).results ?? [];
 
@@ -2051,8 +2065,21 @@ export async function addDinnerComment(
   const commentId = Number(ins.meta.last_row_id);
 
   const notifyReplySlug = replyTargetSlug && replyTargetSlug !== author.slug ? replyTargetSlug : null;
-  const otherMentionSlugs = mentionedSlugs.filter((s) => s !== notifyReplySlug);
-  const notifiedSlugs = [...(notifyReplySlug ? [notifyReplySlug] : []), ...otherMentionSlugs];
+  const hasExplicitMentions = mentionedSlugs.length > 0;
+  const otherMentionSlugs = hasExplicitMentions
+    ? mentionedSlugs.filter((s) => s !== notifyReplySlug)
+    : [];
+  const broadcastSlugs = hasExplicitMentions
+    ? []
+    : crewUsers
+        .map((u) => u.slug)
+        .filter((s) => s !== author.slug && s !== notifyReplySlug);
+  const notifiedSlugs = [
+    ...(notifyReplySlug ? [notifyReplySlug] : []),
+    ...otherMentionSlugs,
+    ...broadcastSlugs,
+  ];
+  const notifiedEveryone = !hasExplicitMentions && notifiedSlugs.length > 0;
 
   const contextLabel = dinner.restaurant_name || `${dinner.day_of_week} ${formatShortDate(dinner.dinner_date)}`;
   const snippet = cleanBody.length > 160 ? `${cleanBody.slice(0, 157)}…` : cleanBody;
@@ -2096,10 +2123,31 @@ export async function addDinnerComment(
     removed += mentionPush.removed;
   }
 
+  if (broadcastSlugs.length > 0) {
+    const broadcastTitle = notifyReplySlug
+      ? `💬 ${author.name} replied to ${replyTargetName || notifyReplySlug} (${contextLabel})`
+      : `💬 ${author.name} commented (${contextLabel})`;
+    const broadcastPush = await sendWebPushToSubscribers(
+      env,
+      {
+        title: broadcastTitle,
+        body: `“${snippet}”`,
+        tag: `dinner-comment-${dinnerId}-${commentId}`,
+        url: env.APP_URL,
+        dinnerId,
+      },
+      'all',
+      broadcastSlugs,
+    );
+    sent += broadcastPush.sent;
+    failed += broadcastPush.failed;
+    removed += broadcastPush.removed;
+  }
+
   const pushResult = { sent, failed, removed };
   const comments = await getDinnerComments(env.DB, dinnerId);
   const comment = comments.find((c) => c.id === commentId) ?? comments[comments.length - 1];
-  return { comment, comments, notifiedSlugs, pushResult };
+  return { comment, comments, notifiedSlugs, notifiedEveryone, pushResult };
 }
 
 export async function deleteDinnerComment(

@@ -1879,9 +1879,10 @@ describe('Man Night PWA Worker & Seed', () => {
   it('tracks What’s New releases, crew idea/bug credits, per-user seen state, and UI wiring (issue #11)', async () => {
     // 1. Changelog integrity
     const seenIds = new Set<string>();
-    expect(WHATS_NEW_RELEASES.length).toBeGreaterThanOrEqual(27);
-    expect(WHATS_NEW_RELEASES[0].id).toBe('2026-12-15-rotation-manager');
-    expect(WHATS_NEW_RELEASES[0].issueNumber).toBe(32);
+    expect(WHATS_NEW_RELEASES.length).toBeGreaterThanOrEqual(28);
+    expect(WHATS_NEW_RELEASES[0].id).toBe('2026-12-17-crew-comment-notifications');
+    expect(WHATS_NEW_RELEASES[0].issueNumber).toBe(33);
+    expect(WHATS_NEW_RELEASES.some((e) => e.id === '2026-12-15-rotation-manager' && e.issueNumber === 32)).toBe(true);
     expect(WHATS_NEW_RELEASES.some((e) => e.id === '2026-12-15-change-night' && e.issueNumber === 31)).toBe(true);
     expect(WHATS_NEW_RELEASES.some((e) => e.id === '2026-12-14-user-avatar-loading-placeholder' && e.issueNumber === 30)).toBe(true);
     expect(WHATS_NEW_RELEASES.some((e) => e.id === '2026-12-05-mobile-history-places-layout' && e.issueNumber === 29)).toBe(true);
@@ -3411,7 +3412,7 @@ describe('Man Night PWA Worker & Seed', () => {
     );
     expect(longRes.status).toBe(400);
 
-    // 2. Posting a comment without @mentions sends NO push notification
+    // 2. Posting a comment without @mentions broadcasts push notification to everyone else
     const noTagRes = await worker.fetch(
       makeReq('/api/week/comment', 'POST', { dinnerId, body: 'See you guys there! Email me bob@tyler.com' }),
       env,
@@ -3420,12 +3421,18 @@ describe('Man Night PWA Worker & Seed', () => {
     const noTagData = (await noTagRes.json()) as {
       comment: { id: number; body: string; mentioned_slugs: string[] };
       notifiedSlugs: string[];
+      notifiedEveryone: boolean;
     };
     expect(noTagData.comment.mentioned_slugs).toEqual([]);
-    expect(noTagData.notifiedSlugs).toEqual([]);
-    expect(pushSpy).not.toHaveBeenCalled();
+    expect(noTagData.notifiedEveryone).toBe(true);
+    expect(noTagData.notifiedSlugs).toEqual(['chuck', 'jacob', 'eric', 'heath', 'dan']);
+    expect(pushSpy).toHaveBeenCalledTimes(1);
+    expect(pushSpy.mock.calls[0][1].title).toContain('Tyler commented');
+    expect(pushSpy.mock.calls[0][2]).toBe('all');
+    expect(pushSpy.mock.calls[0][3]).toEqual(['chuck', 'jacob', 'eric', 'heath', 'dan']);
 
     // 3. Chuck posts a comment tagging @Tyler and @jacob (with punctuation) -> only those two are targeted
+    pushSpy.mockClear();
     const tagRes = await worker.fetch(
       makeReq(
         '/api/week/comment',
@@ -3440,9 +3447,11 @@ describe('Man Night PWA Worker & Seed', () => {
       comment: { id: number; user_slug: string; mentioned_slugs: string[] };
       comments: Array<{ id: number; body: string }>;
       notifiedSlugs: string[];
+      notifiedEveryone: boolean;
     };
     expect(tagData.comment.user_slug).toBe('chuck');
     expect(tagData.comment.mentioned_slugs).toEqual(['tyler', 'jacob']);
+    expect(tagData.notifiedEveryone).toBe(false);
     expect(tagData.notifiedSlugs).toEqual(['tyler', 'jacob']);
     expect(tagData.comments.length).toBe(2);
     expect(pushSpy).toHaveBeenCalledTimes(1);
@@ -4639,7 +4648,7 @@ describe('Man Night PWA Worker & Seed', () => {
     const dinnerId = boot.thisWeek.dinner.id;
     const otherDinnerId = boot.upcoming[0].id;
 
-    // 1. Chuck posts a root comment
+    // 1. Chuck posts an untagged root comment -> broadcasts to everyone else
     const rootRes = await worker.fetch(
       makeReq(
         '/api/week/comment',
@@ -4653,12 +4662,17 @@ describe('Man Night PWA Worker & Seed', () => {
     const rootData = (await rootRes.json()) as {
       comment: { id: number; parent_comment_id: number | null; user_slug: string };
       notifiedSlugs: string[];
+      notifiedEveryone: boolean;
     };
     expect(rootData.comment.parent_comment_id).toBeNull();
-    expect(rootData.notifiedSlugs).toEqual([]);
-    expect(pushSpy).not.toHaveBeenCalled();
+    expect(rootData.notifiedEveryone).toBe(true);
+    expect(rootData.notifiedSlugs).toEqual(['jacob', 'eric', 'tyler', 'heath', 'dan']);
+    expect(pushSpy).toHaveBeenCalledTimes(1);
+    expect(pushSpy.mock.calls[0][1].title).toContain('Chuck commented');
+    expect(pushSpy.mock.calls[0][3]).toEqual(['jacob', 'eric', 'tyler', 'heath', 'dan']);
 
-    // 2. Tyler replies to Chuck and also @tags @Jacob (deduplicated + reply notification sent first)
+    // 2. Tyler replies to Chuck and also @tags @Jacob (deduplicated + reply notification sent first, no full broadcast)
+    pushSpy.mockClear();
     const tylerReplyRes = await worker.fetch(
       makeReq('/api/week/comment', 'POST', {
         dinnerId,
@@ -4671,8 +4685,10 @@ describe('Man Night PWA Worker & Seed', () => {
     const tylerReplyData = (await tylerReplyRes.json()) as {
       comment: { id: number; parent_comment_id: number | null; user_slug: string };
       notifiedSlugs: string[];
+      notifiedEveryone: boolean;
     };
     expect(tylerReplyData.comment.parent_comment_id).toBe(rootData.comment.id);
+    expect(tylerReplyData.notifiedEveryone).toBe(false);
     expect(tylerReplyData.notifiedSlugs).toEqual(['chuck', 'jacob']);
     expect(pushSpy).toHaveBeenCalledTimes(2);
     expect(pushSpy.mock.calls[0][1].title).toContain('Tyler replied to your comment');
@@ -4680,7 +4696,7 @@ describe('Man Night PWA Worker & Seed', () => {
     expect(pushSpy.mock.calls[1][1].title).toContain('Tyler tagged you');
     expect(pushSpy.mock.calls[1][3]).toEqual(['jacob']);
 
-    // 3. Eric replies to Tyler's reply -> flattened 1 level under root comment, notifies Tyler
+    // 3. Eric replies to Tyler's reply -> flattened 1 level under root comment, notifies Tyler only because @Tyler tagged
     pushSpy.mockClear();
     const ericReplyRes = await worker.fetch(
       makeReq(
@@ -4695,14 +4711,16 @@ describe('Man Night PWA Worker & Seed', () => {
     const ericReplyData = (await ericReplyRes.json()) as {
       comment: { id: number; parent_comment_id: number | null };
       notifiedSlugs: string[];
+      notifiedEveryone: boolean;
     };
     expect(ericReplyData.comment.parent_comment_id).toBe(rootData.comment.id);
+    expect(ericReplyData.notifiedEveryone).toBe(false);
     expect(ericReplyData.notifiedSlugs).toEqual(['tyler']);
     expect(pushSpy).toHaveBeenCalledTimes(1);
     expect(pushSpy.mock.calls[0][1].title).toContain('Eric replied to your comment');
     expect(pushSpy.mock.calls[0][3]).toEqual(['tyler']);
 
-    // 4. Replying to own comment without @tags sends NO push
+    // 4. Replying to own comment without @tags still broadcasts to everyone else
     pushSpy.mockClear();
     const selfReplyRes = await worker.fetch(
       makeReq(
@@ -4714,9 +4732,12 @@ describe('Man Night PWA Worker & Seed', () => {
       env,
     );
     expect(selfReplyRes.status).toBe(201);
-    const selfReplyData = (await selfReplyRes.json()) as { notifiedSlugs: string[] };
-    expect(selfReplyData.notifiedSlugs).toEqual([]);
-    expect(pushSpy).not.toHaveBeenCalled();
+    const selfReplyData = (await selfReplyRes.json()) as { notifiedSlugs: string[]; notifiedEveryone: boolean };
+    expect(selfReplyData.notifiedEveryone).toBe(true);
+    expect(selfReplyData.notifiedSlugs).toEqual(['jacob', 'eric', 'tyler', 'heath', 'dan']);
+    expect(pushSpy).toHaveBeenCalledTimes(1);
+    expect(pushSpy.mock.calls[0][1].title).toContain('Chuck commented');
+    expect(pushSpy.mock.calls[0][3]).toEqual(['jacob', 'eric', 'tyler', 'heath', 'dan']);
 
     // 5. Validation: bad parentCommentId (400), missing parent (404), and cross-dinner parent (404)
     const badParentRes = await worker.fetch(
@@ -5414,6 +5435,190 @@ describe('Man Night PWA Worker & Seed', () => {
     expect(appJs).toContain('save-rotation-order');
 
     const swJs = readFileSync(resolve(rootDir, 'public/sw.js'), 'utf8');
-    expect(swJs).toContain("const CACHE_NAME = 'man-night-shell-v34';");
+    expect(swJs).toMatch(/const CACHE_NAME = 'man-night-shell-v\d+';/);
+  });
+
+  it('broadcasts untagged crew comments and replies to everyone while keeping @tagged comments targeted (issue #33)', async () => {
+    const boot = (await (await worker.fetch(makeReq('/api/bootstrap'), env)).json()) as {
+      thisWeek: { dinner: { id: number } };
+    };
+    const dinnerId = boot.thisWeek.dinner.id;
+
+    // 1. Real sendWebPushToSubscribers + mocked fetch verifies exact endpoint delivery
+    const toB64u = (b: Uint8Array) =>
+      Buffer.from(b).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const uaPair = (await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, [
+      'deriveBits',
+    ])) as CryptoKeyPair;
+    const uaPubRaw = new Uint8Array((await crypto.subtle.exportKey('raw', uaPair.publicKey)) as ArrayBuffer);
+    const uaAuth = toB64u(crypto.getRandomValues(new Uint8Array(16)));
+    const vapidPair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+      'sign',
+      'verify',
+    ])) as CryptoKeyPair;
+    const vapidJwk = (await crypto.subtle.exportKey('jwk', vapidPair.privateKey)) as JsonWebKey;
+    const vapidPubRaw = new Uint8Array((await crypto.subtle.exportKey('raw', vapidPair.publicKey)) as ArrayBuffer);
+    env.VAPID_PUBLIC_KEY = toB64u(vapidPubRaw);
+    env.VAPID_PRIVATE_KEY = vapidJwk.d!;
+
+    await env.DB.prepare(
+      `INSERT INTO push_subscriptions (user_slug, endpoint, p256dh, auth, user_agent)
+       VALUES ('tyler', 'https://push.example/tyler', ?, ?, 'Test'),
+              ('chuck', 'https://push.example/chuck', ?, ?, 'Test'),
+              ('eric', 'https://push.example/eric', ?, ?, 'Test'),
+              ('don', 'https://push.example/don', ?, ?, 'Test')`,
+    )
+      .bind(toB64u(uaPubRaw), uaAuth, toB64u(uaPubRaw), uaAuth, toB64u(uaPubRaw), uaAuth, toB64u(uaPubRaw), uaAuth)
+      .run();
+
+    const dispatchedUrls: string[] = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      dispatchedUrls.push(url);
+      return new Response('', { status: 201 });
+    });
+
+    // 1a. Tyler posts untagged root comment -> notifies chuck and eric (never author tyler, never inactive don)
+    const untaggedRes = await worker.fetch(
+      makeReq('/api/week/comment', 'POST', {
+        dinnerId,
+        body: 'I got us a table. Straight ahead. Back row',
+      }),
+      env,
+    );
+    expect(untaggedRes.status).toBe(201);
+    const untaggedData = (await untaggedRes.json()) as {
+      notifiedSlugs: string[];
+      notifiedEveryone: boolean;
+      pushResult: { sent: number };
+    };
+    expect(untaggedData.notifiedEveryone).toBe(true);
+    expect(untaggedData.notifiedSlugs).toEqual(['chuck', 'jacob', 'eric', 'heath', 'dan']);
+    expect(untaggedData.pushResult.sent).toBe(2);
+    expect([...dispatchedUrls].sort()).toEqual(['https://push.example/chuck', 'https://push.example/eric']);
+
+    // 1b. Tyler posts tagged root comment -> notifies ONLY chuck (never eric)
+    dispatchedUrls.length = 0;
+    const taggedRes = await worker.fetch(
+      makeReq('/api/week/comment', 'POST', {
+        dinnerId,
+        body: '@Chuck saving you a seat',
+      }),
+      env,
+    );
+    expect(taggedRes.status).toBe(201);
+    const taggedData = (await taggedRes.json()) as {
+      notifiedSlugs: string[];
+      notifiedEveryone: boolean;
+      pushResult: { sent: number };
+    };
+    expect(taggedData.notifiedEveryone).toBe(false);
+    expect(taggedData.notifiedSlugs).toEqual(['chuck']);
+    expect(taggedData.pushResult.sent).toBe(1);
+    expect(dispatchedUrls).toEqual(['https://push.example/chuck']);
+
+    // 1c. Tyler posts self-tag comment -> notifies ONLY tyler (does not broadcast to chuck/eric)
+    dispatchedUrls.length = 0;
+    const selfTagRes = await worker.fetch(
+      makeReq('/api/week/comment', 'POST', {
+        dinnerId,
+        body: 'Testing @Tyler',
+      }),
+      env,
+    );
+    expect(selfTagRes.status).toBe(201);
+    const selfTagData = (await selfTagRes.json()) as {
+      notifiedSlugs: string[];
+      notifiedEveryone: boolean;
+      pushResult: { sent: number };
+    };
+    expect(selfTagData.notifiedEveryone).toBe(false);
+    expect(selfTagData.notifiedSlugs).toEqual(['tyler']);
+    expect(selfTagData.pushResult.sent).toBe(1);
+    expect(dispatchedUrls).toEqual(['https://push.example/tyler']);
+
+    fetchSpy.mockRestore();
+
+    // 2. Reply dispatch behavior (untagged reply vs tagged reply)
+    const pushSpy = vi.spyOn(pushModule, 'sendWebPushToSubscribers').mockResolvedValue({
+      sent: 1,
+      failed: 0,
+      removed: 0,
+      deliveredSlugs: [],
+    });
+
+    const chuckRootRes = await worker.fetch(
+      makeReq(
+        '/api/week/comment',
+        'POST',
+        { dinnerId, body: 'Running 10 minutes behind' },
+        { 'Cf-Access-Authenticated-User-Email': 'bigheadwillie@gmail.com' },
+      ),
+      env,
+    );
+    expect(chuckRootRes.status).toBe(201);
+    const chuckRootData = (await chuckRootRes.json()) as { comment: { id: number } };
+
+    // 2a. Tyler posts untagged reply to Chuck's root comment -> reply push to chuck + broadcast push to rest of crew
+    pushSpy.mockClear();
+    const untaggedReplyRes = await worker.fetch(
+      makeReq('/api/week/comment', 'POST', {
+        dinnerId,
+        parentCommentId: chuckRootData.comment.id,
+        body: 'No rush, we already ordered apps',
+      }),
+      env,
+    );
+    expect(untaggedReplyRes.status).toBe(201);
+    const untaggedReplyData = (await untaggedReplyRes.json()) as {
+      notifiedSlugs: string[];
+      notifiedEveryone: boolean;
+    };
+    expect(untaggedReplyData.notifiedEveryone).toBe(true);
+    expect(untaggedReplyData.notifiedSlugs).toEqual(['chuck', 'jacob', 'eric', 'heath', 'dan']);
+    expect(pushSpy).toHaveBeenCalledTimes(2);
+    expect(pushSpy.mock.calls[0][1].title).toContain('Tyler replied to your comment');
+    expect(pushSpy.mock.calls[0][3]).toEqual(['chuck']);
+    expect(pushSpy.mock.calls[1][1].title).toContain('Tyler replied to Chuck');
+    expect(pushSpy.mock.calls[1][3]).toEqual(['jacob', 'eric', 'heath', 'dan']);
+
+    // 2b. Tyler posts tagged reply to Chuck's root comment -> only chuck and eric notified, no full broadcast
+    pushSpy.mockClear();
+    const taggedReplyRes = await worker.fetch(
+      makeReq('/api/week/comment', 'POST', {
+        dinnerId,
+        parentCommentId: chuckRootData.comment.id,
+        body: '@Eric bring coasters',
+      }),
+      env,
+    );
+    expect(taggedReplyRes.status).toBe(201);
+    const taggedReplyData = (await taggedReplyRes.json()) as {
+      notifiedSlugs: string[];
+      notifiedEveryone: boolean;
+    };
+    expect(taggedReplyData.notifiedEveryone).toBe(false);
+    expect(taggedReplyData.notifiedSlugs).toEqual(['chuck', 'eric']);
+    expect(pushSpy).toHaveBeenCalledTimes(2);
+    expect(pushSpy.mock.calls[0][1].title).toContain('Tyler replied to your comment');
+    expect(pushSpy.mock.calls[0][3]).toEqual(['chuck']);
+    expect(pushSpy.mock.calls[1][1].title).toContain('Tyler tagged you');
+    expect(pushSpy.mock.calls[1][3]).toEqual(['eric']);
+    pushSpy.mockRestore();
+
+    // 3. Changelog, UI copy, and CACHE_NAME checks
+    const entry33 = WHATS_NEW_RELEASES.find((e) => e.issueNumber === 33);
+    expect(entry33).toMatchObject({
+      id: '2026-12-17-crew-comment-notifications',
+      creditSlug: 'tyler',
+      creditRole: 'bug_report',
+    });
+
+    const appJs = readFileSync(resolve(rootDir, 'public/app.js'), 'utf8');
+    expect(appJs).toContain('Notifies everyone · @tag to ping specific crew');
+    expect(appJs).toContain('res.notifiedEveryone');
+
+    const swJs = readFileSync(resolve(rootDir, 'public/sw.js'), 'utf8');
+    expect(swJs).toContain("const CACHE_NAME = 'man-night-shell-v35';");
   });
 });

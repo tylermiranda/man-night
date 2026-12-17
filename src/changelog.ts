@@ -11,6 +11,18 @@ import type { WhatsNewEntry, WhatsNewPayload, WhatsNewViewEntry } from './types'
  */
 export const WHATS_NEW_RELEASES: readonly WhatsNewEntry[] = [
   {
+    id: '2026-12-17-crew-comment-notifications',
+    date: '2026-12-17',
+    kind: 'fix',
+    title: '💬 Crew Comments Notify Everyone by Default',
+    summary:
+      'Comments and replies on This Week now push-notify the whole crew by default (excluding yourself) so nobody misses updates like table locations or ride offers. Tag specific crew with @Name whenever you only want to ping those people.',
+    creditSlug: 'tyler',
+    creditName: 'Tyler',
+    creditRole: 'bug_report',
+    issueNumber: 33,
+  },
+  {
     id: '2026-12-15-rotation-manager',
     date: '2026-12-15',
     kind: 'feature',

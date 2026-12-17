@@ -1678,7 +1678,7 @@ function renderWeekView() {
           })
           .join('')}
       </div>`
-    : `<p class="hero-sub" style="margin:0 0 10px;font-size:13px;">No comments yet — say what’s up or tag someone with <span class="mention-tag">@Name</span> to ping them.</p>`;
+    : `<p class="hero-sub" style="margin:0 0 10px;font-size:13px;">No comments yet — comments notify everyone unless you <span class="mention-tag">@Name</span> someone specific.</p>`;
 
   const replyBannerHtml = state.replyToCommentId
     ? `<div class="comment-reply-banner">
@@ -1694,7 +1694,7 @@ function renderWeekView() {
     <div class="card">
       <div class="card-kicker">
         <span>Crew comments${thisWeekComments.length ? ` (${thisWeekComments.length})` : ''}</span>
-        <span style="font-size:11px;color:var(--muted);">Replies notify author · @tag to ping others</span>
+        <span style="font-size:11px;color:var(--muted);">Notifies everyone · @tag to ping specific crew</span>
       </div>
       ${commentsListHtml}
       <div class="comment-composer">
@@ -5404,10 +5404,16 @@ document.addEventListener('click', async (e) => {
           state.bootstrap.thisWeek.comments = res.comments || [];
         }
         render();
-        const tagged = Array.isArray(res.notifiedSlugs) ? res.notifiedSlugs : [];
-        if (tagged.length > 0) {
+        const notified = Array.isArray(res.notifiedSlugs) ? res.notifiedSlugs : [];
+        if (res.notifiedEveryone) {
+          toast(
+            res.pushResult?.sent > 0
+              ? `${wasReply ? 'Reply posted' : 'Comment posted'} · Notified everyone`
+              : `${wasReply ? 'Reply posted' : 'Comment posted'} · Sent to crew (no push set up)`,
+          );
+        } else if (notified.length > 0) {
           const users = state.bootstrap?.users || [];
-          const names = tagged
+          const names = notified
             .map((s) => users.find((u) => u.slug === s)?.name || s)
             .map((n) => `@${n}`)
             .join(', ');

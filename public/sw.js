@@ -1,4 +1,4 @@
-const CACHE_NAME = 'man-night-shell-v34';
+const CACHE_NAME = 'man-night-shell-v35';
 const SHELL_ASSETS = [
   '/',
   '/index.html',
